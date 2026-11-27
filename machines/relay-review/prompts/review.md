@@ -1,0 +1,1 @@
+Read the left and right accounts for {{pull}}. Identify one change the guild can test next pull, the evidence for it, and what observation would make you abandon it. If the accounts leave the cause unclear, specify what each runner should watch for next time.

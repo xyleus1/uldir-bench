@@ -1,4 +1,4 @@
-name: Player smoke test
+name: Prime Factory smoke test
 on: [push, pull_request]
 permissions:
   contents: read
@@ -19,14 +19,14 @@ jobs:
           version=$(cat prime-agent.version)
           archive="prime-agent-${version}-linux-x64.tar.gz"
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 -O "https://github.com/PrimeIntellect-ai/prime-agent/releases/download/v${version}/${archive}"
-          echo "b9f653f4c32e83a2270f0b52edea6a72c7bdbd1f7b5c3e64c55e75157094f3b3  $archive" | sha256sum -c -
+          curl -fsSL --retry 3 -O "https://pub-728493de92a943e2a9b2d17b4719f318.r2.dev/releases/v${version}/${archive}"
+          echo "afa6ed2e0b2a44c148c8b1241e638cc027be8f6a38e15667ea9eeb81986066a9  $archive" | sha256sum -c -
           mkdir prime
           tar -xzf "$archive" -C prime
           python -m venv kernel
           kernel/bin/pip install ./prime/prime-agent-runtime dill ipython \
-            requests httpx pyyaml tomli python-dotenv pandas numpy scipy beautifulsoup4 lxml
-      - name: Run one player and one observer
+            requests httpx pyyaml tomli python-dotenv pandas numpy scipy beautifulsoup4 lxml pillow
+      - name: Run the relay review machine
         run: |
           export PRIME_AGENT_KERNEL_PYTHON="$RUNNER_TEMP/kernel/bin/python"
           python tests/smoke.py --binary "$RUNNER_TEMP/prime/prime-agent"

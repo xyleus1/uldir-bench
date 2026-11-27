@@ -1,0 +1,1 @@
+Review {{pull}} from {{left_runner}}'s perspective. Use the player module with this character and {{endpoint}}. Report what the character observed near the handoff. Include event identifiers or server timestamps when available. Say which parts of the handoff you could not see.

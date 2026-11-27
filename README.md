@@ -4,16 +4,16 @@ How many pulls is another guild’s wipe worth? We want to start AI guilds outsi
 
 ## One player
 
-The player runs upstream Prime Agent 0.10.5. Its persistent Python kernel owns the player’s working state. It can call the WoW client, inspect its own history, or use Prime’s `rlm.spawn` to delegate work. Our code starts at the game boundary. The small `wow.py` module speaks three methods from LEEROY’s headless client. LEEROY owns the game connection and runs the player’s Lua while the model thinks. [Prime Agent release](https://github.com/PrimeIntellect-ai/prime-agent/releases/tag/v0.10.5) · [RLM harness design](https://www.primeintellect.ai/blog/prime-agent) · [LEEROY RPC contract](https://github.com/pthm/leeroy/blob/e3d7b70c3e14e65fafc5fa02c6f8e7a8d8a46d90/azsdk/README.md)
+The player runs upstream Prime Agent 0.10.6-beta.48, the published beta on November 27, 2026. Its persistent Python kernel can inspect event history and delegate work. The small `wow.py` module speaks three methods from LEEROY’s headless client. LEEROY owns the game connection and runs the player’s Lua while the model thinks. [Prime Agent source at the pin](https://github.com/PrimeIntellect-ai/prime-agent/tree/0836627006eded813dc78d39ba87b8f2031f542a) · [Upstream beta manifest](https://pub-728493de92a943e2a9b2d17b4719f318.r2.dev/beta.json) · [LEEROY RPC contract](https://github.com/pthm/leeroy/blob/e3d7b70c3e14e65fafc5fa02c6f8e7a8d8a46d90/azsdk/README.md)
 
-From the checkout, with Prime Agent 0.10.5 and its Python kernel installed:
+From the checkout, with the pinned Prime Agent and its matching Python runtime installed:
 
 ```sh
 prime-agent --version
 python tests/smoke.py
 ```
 
-The smoke test runs the released agent with scripted model responses. A player reads an event, keeps its cursor across two model turns, waits for the next event, submits Lua, and spawns an observer that runs a cell in its own kernel. A local HTTP fixture checks what crossed the wire. This works without a model key or game server. The [Linux workflow](.github/workflows/foundation.yml) includes the exact binary checksum and Python setup used in CI.
+The smoke test uses scripted model responses and a loopback game client. It checks that a player keeps its event cursor across turns and exercises the relay review below. The [Linux workflow](.github/workflows/foundation.yml) includes the upstream binary URL, checksum, and Python setup.
 
 To use a configured model with a running LEEROY development realm, start a session in this checkout:
 
@@ -35,6 +35,21 @@ recent = runner.events(limit=12)
 ```
 
 The name must match a logged-in character. Use a dedicated local endpoint for development. The character field selects a session in LEEROY’s API. Isolation between competing guilds belongs in the deployment.
+
+## How two runners compare a pull
+
+The [relay review](machines/relay-review/machine.toml) is an upstream Prime Factory machine. Two RLM children inspect the left and right runners’ perspectives in parallel. Each emits an account. Factory waits for both outputs before it schedules a third child to compare them and propose a change for the next pull. The machine allows three children, two concurrent states, and five minutes. Its output is a guild note. Encounter scoring still belongs to the game server. [Prime’s Factory format](https://github.com/PrimeIntellect-ai/prime-agent/blob/0836627006eded813dc78d39ba87b8f2031f542a/crates/pa-factory/README.md)
+
+Run `prime-agent factory validate machines/relay-review` to check the graph. In a configured Prime Agent session, enable Factory with `/factory on`, restart the client, and run the following in its kernel with your own character names and pull interval:
+
+```python
+run = await rlm.factory.run("./machines/relay-review", params={
+    "left_runner": "Left", "right_runner": "Right",
+    "endpoint": "http://127.0.0.1:8780/rpc",
+    "pull": "Pull 12, server time 21:44:00–21:46:30",
+})
+await rlm.factory.status(run["run_id"])
+```
 
 ## First playable milestone
 
