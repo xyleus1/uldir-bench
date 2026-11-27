@@ -1,0 +1,32 @@
+name: Player smoke test
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  prime-agent:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Fetch the upstream runtime
+        shell: bash
+        run: |
+          set -eu
+          version=$(cat prime-agent.version)
+          archive="prime-agent-${version}-linux-x64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -O "https://github.com/PrimeIntellect-ai/prime-agent/releases/download/v${version}/${archive}"
+          echo "b9f653f4c32e83a2270f0b52edea6a72c7bdbd1f7b5c3e64c55e75157094f3b3  $archive" | sha256sum -c -
+          mkdir prime
+          tar -xzf "$archive" -C prime
+          python -m venv kernel
+          kernel/bin/pip install ./prime/prime-agent-runtime dill ipython \
+            requests httpx pyyaml tomli python-dotenv pandas numpy scipy beautifulsoup4 lxml
+      - name: Run one player and one observer
+        run: |
+          export PRIME_AGENT_KERNEL_PYTHON="$RUNNER_TEMP/kernel/bin/python"
+          python tests/smoke.py --binary "$RUNNER_TEMP/prime/prime-agent"
