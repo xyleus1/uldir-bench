@@ -287,20 +287,52 @@ class RaceArchive:
                       "_pull": tag, "test_id": test_id}
             return self._message(self._starts, record, str(pull))["id"]
 
-    def has_public_test(self, generation, test_id):
-        """Allow registration of an earlier public request, including one found by search."""
-        if self.arm != "forum" or type(test_id) is not int or not 0 < test_id <= 2**63 - 1:
+    def has_public_finding(self, generation, message_id, *, test_only=False):
+        """Check a reply or test target against the forum visible before the pull."""
+        if self.arm != "forum" or type(message_id) is not int or not 0 < message_id <= 2**63 - 1:
             return False
         with self._lock:
             self._generation(generation, writing=False)
             try:
-                revisions = self._client.revisions(self._forum, test_id)
+                revisions = self._client.revisions(self._forum, message_id)
             except BoardError as err:
                 if err.status == 404:
                     return False
                 raise
             record = json.loads(revisions[0]["body"])
-            return record["kind"] == "test_request" and record["generation"] <= generation
+            return record["generation"] <= generation and (not test_only or record["kind"] == "test_request")
+
+    def has_public_test(self, generation, test_id):
+        return self.has_public_finding(generation, test_id, test_only=True)
+
+    def thread_evidence(self, generation, guild, thread_id):
+        """Count the root and all visible replies. Citations identify runs, with no independence assumption."""
+        unknown = "unknown visible forum thread"
+        if self.arm != "forum" or type(thread_id) is not int or not 0 < thread_id <= 2**63 - 1:
+            raise ValueError(unknown)
+        with self._lock:
+            self._owner(generation, guild)
+            if self._meta["first"] is None:
+                raise ValueError(unknown)
+            cutoff = self._generation(generation, writing=False)
+            tip = self._count(self._forum) if cutoff is None else cutoff["forum"]
+            # Use msgboard's native (thread_id, seq) index. Reactions and private notes
+            # are separate from these immutable, citation-validated forum messages.
+            uri = (self.path / DB_NAME).resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as conn:
+                posts, citations, distinct = conn.execute("""
+                    WITH visible(body) AS (
+                        SELECT body FROM messages WHERE id=? AND thread_id IS NULL AND channel_id=? AND seq<=?
+                        UNION ALL
+                        SELECT body FROM messages WHERE thread_id=? AND seq<=? AND channel_id=?
+                    )
+                    SELECT COUNT(*), COALESCE(SUM(json_array_length(body, '$.evidence')), 0),
+                           (SELECT COUNT(DISTINCT ref.value) FROM visible, json_each(body, '$.evidence') AS ref)
+                    FROM visible
+                """, (thread_id, self._forum, tip, thread_id, tip, self._forum)).fetchone()
+        if not posts:
+            raise ValueError(unknown)
+        return {"thread_id": thread_id, "posts": posts, "citations": citations, "distinct_replays": distinct}
 
     def finish(self, generation, guild, pull, result: RelayResult):
         """Publish one trusted terminal result. Reusing the pull with a different body conflicts."""

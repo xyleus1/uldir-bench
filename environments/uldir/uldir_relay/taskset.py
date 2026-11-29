@@ -86,7 +86,7 @@ def deposit(action, ready):
     return ready + delay if type(delay) is int and 0 <= delay <= 120_000 else None
 
 
-def qualify_citations(archive, generation, guild, action):
+def qualify_forum_refs(archive, generation, guild, action):
     """Resolve references while this wave is still private. Old public IDs stay valid."""
     refs = action.get("evidence")
     checked = []
@@ -100,6 +100,8 @@ def qualify_citations(archive, generation, guild, action):
                 continue
             checked.append(ref)
     action["evidence"] = checked
+    if not archive.has_public_finding(generation, action.get("reply_to")):
+        action["reply_to"] = None
 
 
 def player_task(task, guild, seat, agent_user):
@@ -112,9 +114,11 @@ def player_task(task, guild, seat, agent_user):
         'Return a JSON object using applicable fields: "wait_ms" (integer), "handle_blast" '
         '(boolean), "note" (private guild note), "post" (public text when the forum is open), '
         '"evidence" (visible replay IDs), or "request_test" (object with claim, change and prediction). '
+        'Set "reply_to" to a visible finding ID to keep a post or test in its thread. '
         'The left runner may set "try_test_next" to a visible test request ID for the next pull. '
         'Use the board MCP search tool to find older findings or page back in one feed, and the '
-        'replay tool to read a cited completed pull. The board updates between pulls.'
+        'replay tool to read a cited completed pull. Use thread_evidence to count distinct cited runs. '
+        'The board updates between pulls.'
     )
     return RelayTask(RelayData(idx=task.data.idx, prompt=None, system_prompt=prompt,
                                seed=task.data.seed, agent_user=agent_user))
@@ -216,7 +220,7 @@ class RelayEnv(vf.Env[RelayConfig]):
                                 if archive.has_public_test(generation, requested):
                                     next_test[guild] = requested
                                 for action in actions:
-                                    qualify_citations(archive, generation, guild, action)
+                                    qualify_forum_refs(archive, generation, guild, action)
                         for guild, (actions, result, elapsed, wall_elapsed) in zip(active, outcomes, strict=True):
                             archive.finish(generation, guild, pull, result)
                             attempts[guild] += 1
@@ -233,12 +237,14 @@ class RelayEnv(vf.Env[RelayConfig]):
                                 if config.arm == "forum":
                                     evidence = action["evidence"]
                                     if isinstance(post, str) and post.strip():
-                                        archive.post(generation, guild, post[:512], key=key, evidence=evidence)
+                                        archive.post(generation, guild, post[:512], key=key, evidence=evidence,
+                                                     reply_to=action.get("reply_to"))
                                     test = action.get("request_test")
                                     if isinstance(test, dict) and all(isinstance(test.get(k), str) and test[k].strip()
                                                                       for k in ("claim", "change", "prediction")):
                                         archive.request_test(generation, guild, test["claim"][:512], test["change"][:512],
-                                                             test["prediction"][:512], key=key, evidence=evidence)
+                                                             test["prediction"][:512], key=key, evidence=evidence,
+                                                             reply_to=action.get("reply_to"))
                     wall_elapsed = monotonic() - started
                     elapsed = wave_makespan
                     for guild in guilds:

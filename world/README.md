@@ -37,7 +37,7 @@ realm run --no-deps --rm -T dev-builder sh -ec '
 
 ## Supply the starting data
 
-Keep the following files outside Git. Obtain compatible SQL dumps through the HavenCore project and extract your own matching client data. The base dumps and client files are absent from the public fork. Uldir is map 1861. Its terrain, collision and navigation files must be present to test movement. The preflight checks names and nonempty files. Compatibility and historical tuning require an in-game check. [Upstream data requirements](https://github.com/HavenWoW/BFA-HavenCore/blob/4f48340b9b0c2db96ba21e5297d8dd342da1a1b8/docker/README.md#2-getting-whats-missing-not-included-in-the-repo)
+Keep the following files outside Git. Obtain compatible SQL dumps through the HavenCore project and extract your own matching client data. The base dumps and client files are absent from the public fork. The preflight checks for nonempty terrain, collision and navigation samples on Zandalar (map 1642) and inside Uldir (1861). To validate the entrance, log an ordinary character into the staged save, walk through the portal and confirm its instance, Mythic difficulty and first Taloc pull on the server. Historical tuning requires separate encounter checks. [Upstream data requirements](https://github.com/HavenWoW/BFA-HavenCore/blob/4f48340b9b0c2db96ba21e5297d8dd342da1a1b8/docker/README.md#2-getting-whats-missing-not-included-in-the-repo)
 
 ```text
 $ULDIR_PRIVATE/

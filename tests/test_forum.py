@@ -11,6 +11,47 @@ from uldir.scoped_board import open_reader
 
 
 class RaceArchiveTests(unittest.TestCase):
+    def test_full_thread_counts_distinct_runs_across_pulls_and_seals(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with RaceArchive(base / "race", "forum") as board:
+                with open_reader(board.path) as reader:
+                    with self.assertRaisesRegex(ValueError, "unknown visible forum thread"):
+                        reader.thread_evidence(1, "new", 1)
+                original = board.finish(1, "first", 1, resolve_relay(0, 5000))
+                root = board.post(1, "first", "late runner", evidence=[original], key="root")
+                reply = root
+                for i in range(39):
+                    reply = board.post(1, f"reader-{i}", "same replay", key="reply",
+                                       evidence=[original], reply_to=reply)
+                board.post(1, "first", "unrelated thread", key="other", evidence=[original])
+                counts = {"thread_id": root, "posts": 40, "citations": 40, "distinct_replays": 1}
+                with open_reader(board.path) as reader:
+                    self.assertEqual(reader.thread_evidence(1, "new", root), counts)
+                    with self.assertRaisesRegex(ValueError, "unknown visible forum thread"):
+                        reader.thread_evidence(1, "new", reply)
+                board.seal(1)
+                donor = board.export_public(1, base / "prefix.sqlite")
+                second = board.finish(2, "tester", 1, resolve_relay(0, 100))
+                board.post(2, "tester", "reran it", key="changed", evidence=[original, second], reply_to=root)
+                future = board.post(2, "tester", "new idea", key="future")
+                with open_reader(board.path) as reader:
+                    self.assertEqual(reader.thread_evidence(1, "new", root), counts)
+                    with self.assertRaisesRegex(ValueError, "unknown visible forum thread"):
+                        reader.thread_evidence(1, "new", future)
+                    self.assertEqual(reader.thread_evidence(2, "new", root),
+                                     dict(counts, posts=41, citations=42, distinct_replays=2))
+                self.assertFalse(board.has_public_finding(1, future))
+                self.assertTrue(board.has_public_finding(2, reply))
+            for arm in ("private", "replay", "forum"):
+                with RaceArchive(base / arm, arm, donor=donor) as fork:
+                    with open_reader(fork.path) as reader:
+                        if arm == "forum":
+                            self.assertEqual(reader.thread_evidence(2, "new", root), counts)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "unknown visible forum thread"):
+                                reader.thread_evidence(2, "new", root)
+
     def test_scoped_reader_searches_past_first_page_and_resolves_only_visible_evidence(self):
         with TemporaryDirectory() as tmp:
             for arm in ("private", "replay", "forum"):

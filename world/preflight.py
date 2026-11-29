@@ -5,6 +5,7 @@ from pathlib import Path
 
 
 DATABASES = ("bfa_auth", "bfa_characters", "bfa_hotfixes", "bfa_world")
+RACE_MAPS = (1642, 1861)  # Zandalar outside the portal, then Uldir.
 
 
 def problems(root: Path) -> list[str]:
@@ -20,8 +21,12 @@ def problems(root: Path) -> list[str]:
             missing.append(f"Move unrelated dump out of the upstream import directory: {path}")
 
     data = root / "client-data"
-    for pattern in ("dbc/**/Map.db2", "maps/1861_*.map", "vmaps/1861.vmtree",
-                    "mmaps/1861.mmap", "mmaps/1861*.mmtile"):
+    patterns = ["dbc/**/Map.db2"]
+    for map_id in RACE_MAPS:
+        patterns.extend((f"maps/{map_id}_*.map", f"vmaps/{map_id}.vmtree",
+                         f"vmaps/{map_id}_*.vmtile", f"mmaps/{map_id}.mmap",
+                         f"mmaps/{map_id}*.mmtile"))
+    for pattern in patterns:
         if not any(path.is_file() and path.stat().st_size for path in data.glob(pattern)):
             missing.append(f"Missing extracted build 35662 data: {data / pattern}")
     return missing
@@ -33,4 +38,5 @@ if __name__ == "__main__":
     errors = problems(parser.parse_args().private)
     if errors:
         parser.exit(1, "\n".join(errors) + "\n")
-    print("Found the expected dump names and map 1861 samples. Validate the imported realm in game.")
+    print("Found the expected dumps and terrain samples for Zandalar (1642) and Uldir (1861). "
+          "Verify the portal crossing on the imported realm.")

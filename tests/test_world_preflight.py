@@ -13,8 +13,12 @@ class WorldPreflightTests(unittest.TestCase):
             sql.mkdir()
             for db in DATABASES:
                 (sql / (db + ".sql")).write_text("stub")
-            for name in ("dbc/enUS/Map.db2", "maps/1861_16_21.map", "vmaps/1861.vmtree",
-                         "mmaps/1861.mmap", "mmaps/18611621.mmtile"):
+            files = ["dbc/enUS/Map.db2"]
+            for map_id in (1642, 1861):
+                files.extend((f"maps/{map_id}_16_21.map", f"vmaps/{map_id}.vmtree",
+                              f"vmaps/{map_id}_16_21.vmtile", f"mmaps/{map_id}.mmap",
+                              f"mmaps/{map_id}1621.mmtile"))
+            for name in files:
                 target = root / "client-data" / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(b"sample")
@@ -23,6 +27,8 @@ class WorldPreflightTests(unittest.TestCase):
             (sql / "stray.sql").touch()
             tile = root / "client-data/maps/1861_16_21.map"
             tile.rename(tile.with_name("0000_16_21.map"))
+            outside_mesh = root / "client-data/vmaps/1642_16_21.vmtile"
+            outside_mesh.write_bytes(b"")
             failures = "\n".join(problems(root))
-            for token in ("bfa_world.sql", "stray.sql", "1861_*.map"):
+            for token in ("bfa_world.sql", "stray.sql", "1861_*.map", "1642_*.vmtile"):
                 self.assertIn(token, failures)

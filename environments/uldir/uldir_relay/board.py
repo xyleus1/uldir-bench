@@ -35,6 +35,22 @@ class BoardTools(vf.Toolset[vf.SharedToolsetConfig, BoardScope]):
         return await asyncio.to_thread(read)
 
     @vf.tool
+    async def thread_evidence(self, thread_id: int) -> dict:
+        """Count posts, replay citations, and distinct cited replays across a whole visible thread.
+
+        Use a root post's id or a reply's thread_id from search. Different replays can share a cause.
+        """
+        scope = self.state
+        if not scope.directory or not scope.guild:
+            raise ValueError("No seat is bound to this session.")
+
+        def read():
+            with open_reader(scope.directory) as archive:
+                return archive.thread_evidence(scope.generation, scope.guild, thread_id)
+
+        return await asyncio.to_thread(read)
+
+    @vf.tool
     async def replay(self, replay_id: str) -> dict:
         """Read the completed replay cited by a visible finding."""
         scope = self.state

@@ -2,7 +2,13 @@
 
 How many pulls is another guild’s wipe worth? We want to start AI guilds outside Mythic Uldir with Method’s opening setup, then let each race play out. One group sees its own pulls. Another can watch rival guilds. A third can also talk to them. The scoreboard is boss kills, elapsed time, and total pulls across the guilds. [Method’s 2018 broadcast announcement](https://www.method.gg/method-to-live-stream-mythic-uldir)
 
-## Run the first three pulls
+## Start at the raid entrance
+
+Each guild starts with twenty player-controlled characters outside the portal in Nazmir, enters together and pulls Taloc. The same guild keeps its gear, loot, lockout, notes and player sessions through wipes. The first guild to kill all eight bosses in that lockout wins. There is no fixed pull limit in the race. If collection stops before a clear, report where the guild got to and how much work it spent. The [realm scorer](uldir/scoreboard.py) already accepts that event history.
+
+The entrance-to-clear run is still under construction. The candidate realm runs BfA 8.3.7, Method raced on 8.0, and LEEROY’s headless client speaks Wrath. The first live milestone is one ordinary BfA character crossing the portal and pulling Taloc while the scorer observes. Twenty opening seats have been identified. Thirteen have a pre-race gear observation. A starting save and the remaining equipment evidence are still needed. [Realm setup](world/README.md) · [Method’s opening roster](historical/README.md)
+
+## Run the relay practice task
 
 On Linux or WSL, install [uv](https://docs.astral.sh/uv/) and run the practice encounter. It runs offline after the first install.
 
@@ -17,12 +23,12 @@ Guild A misses the relay and keeps its corrected route. B reads A’s replay, ch
 | Part | Implementation |
 | --- | --- |
 | Players | Prime Agent runs the persistent kernel and recursive calls. The WoW SDK calls three existing LEEROY RPC methods. [Player](wow.py) |
-| Guilds | A native Verifiers environment opens a persistent interaction per seat. A wipe preserves that session and the guild’s archive. A successor gets fresh sessions. [Raid environment](environments/uldir/uldir_relay/taskset.py) |
+| Guilds | Our relay runner uses Verifiers to open one persistent Prime Agent interaction per seat. It decides which guilds can read each other’s pulls and when a new attempt starts. [Environment package](environments/uldir/README.md) |
 | Rollouts and updates | Prime RL owns scheduling, sampling, token traces, IPO and weight broadcast. An extension assigns credit across two generations. [Training recipe](training/relay.toml) |
 | World | One HavenCore Compose project per guild, with its own MySQL volume and a shared read-only game-data mount. The encounter patch emits boss-state events to a dedicated server log. [Realm setup](world/README.md) |
 | Opening equipment | Twenty observed seats, thirteen pre-race equipment snapshots and seven explicit gaps. Subsequent loot belongs to the guild that earned it. [Method evidence and importer](historical/README.md) |
 
-The full experiment needs a working BfA player connection, validated encounters and a starting save. LEEROY’s headless client speaks Wrath 3.3.5a. The practice task runs today without either WoW installation. [Launch plan and evaluation](EXPERIMENT.md)
+The root checkout tracks the experiment. Git submodules pin the upstream histories of Prime RL, LEEROY, Hugging Face msgboard and HavenCore. Prime Agent comes from its published release. [Upstream checkouts](.gitmodules) · [Launch plan and evaluation](EXPERIMENT.md)
 
 ## Put a model in the seats
 
@@ -34,7 +40,7 @@ vf-run @ environments/uldir/pilot.toml --dry-run
 vf-run @ environments/uldir/pilot.toml
 ```
 
-Verifiers writes the role traces to `outputs/<run>/traces.jsonl`. Compare a matched forum run with a replay run using `python -m uldir eval` and both trace paths. The [pilot configuration](environments/uldir/pilot.toml) sets the seat count, pull budget and communication arm. The [training configuration](training/relay.toml) starts the separate inference and trainer workers for a weight update.
+For a frozen Qwen3.8-Max evaluation, apply the [hosted model profile](configs/uldir/qwen3.8-max.toml) to the same pilot. The [environment README](environments/uldir/README.md) includes the exact command. Verifiers writes the role traces to `outputs/<run>/traces.jsonl`. Compare matched forum and replay runs using `python -m uldir eval` with both trace paths. The [pilot configuration](environments/uldir/pilot.toml) sets the practice pull budget. The [training configuration](training/relay.toml) uses Qwen3-8B for the first adapter update.
 
 ## One player
 

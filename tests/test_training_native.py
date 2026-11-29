@@ -25,6 +25,7 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
         seen = []
         calls = []
         tool_replies = []
+        tool_requests = []
         real_agent = os.environ.get("ULDIR_TEST_PRIME_AGENT") == "1"
         model = "Qwen/Qwen3-8B"
 
@@ -38,14 +39,22 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
             ready = view["socket_ready_ms"]
             action = {"wait_ms": 10000 - ready if ready is not None else 0,
                       "handle_blast": True, "post": "both runners can wait"}
+            if view["archive"]["forum"]:
+                action["reply_to"] = view["archive"]["forum"][0]["id"]
             message = {"role": "assistant", "content": json.dumps(action)}
             finish = "stop"
             if view["archive"]["forum"] and ready is not None and body["messages"][-1]["role"] == "user":
-                args = {"feed": "forum", "query": "runners", "limit": 1}
-                if real_agent:
-                    tool, args = "ipython", {"code": f"from rlm import mcp\nprint(await mcp.call_tool('board', 'search', {args!r}))"}
+                if len(tool_requests) % 2:
+                    tool_name = "thread_evidence"
+                    args = {"thread_id": action["reply_to"]}
                 else:
-                    tool = next(t["function"]["name"] for t in body["tools"] if t["function"]["name"].endswith("search"))
+                    tool_name = "search"
+                    args = {"feed": "forum", "query": "runners", "limit": 1}
+                tool_requests.append(tool_name)
+                if real_agent:
+                    tool, args = "ipython", {"code": f"from rlm import mcp\nprint(await mcp.call_tool('board', {tool_name!r}, {args!r}))"}
+                else:
+                    tool = next(t["function"]["name"] for t in body["tools"] if t["function"]["name"].endswith(tool_name))
                 message = {"role": "assistant", "content": None, "tool_calls": [{
                     "id": "call_lookup", "type": "function", "function": {
                         "name": tool, "arguments": json.dumps(args)}}]}
@@ -107,7 +116,8 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(any(n.sampled for n in t.nodes) for t in episode.traces + recipient.traces))
         self.assertTrue(any(v["archive"]["forum"] for v in seen))
         self.assertEqual(len(tool_replies), 4)
-        self.assertTrue(all("both runners can wait" in str(reply) for reply in tool_replies), tool_replies)
+        self.assertEqual(sum("both runners can wait" in str(reply) for reply in tool_replies), 2, tool_replies)
+        self.assertEqual(sum("distinct_replays" in str(reply) for reply in tool_replies), 2, tool_replies)
         self.assertTrue(recipient.ok, recipient.errors)
         from uldir.results import observations
         donor_round, = observations([episode.to_record()], 1)
