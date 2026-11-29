@@ -22,7 +22,7 @@ jobs:
           git submodule update --init --depth 1 upstream/msgboard upstream/prime-rl
           git -C upstream/prime-rl -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 deps/verifiers
           uv venv --python 3.12
-          uv pip install --prerelease=allow -e upstream/prime-rl/deps/verifiers -e upstream/msgboard
+          SETUPTOOLS_SCM_PRETEND_VERSION_FOR_VERIFIERS=0.4.1 uv pip install --prerelease=allow -e upstream/prime-rl/deps/verifiers -e upstream/msgboard
           uv pip install --no-deps -e . -e environments/uldir
           git -C upstream/prime-rl apply --check "$PWD/training/prime-rl-v0.11.0.patch"
       - name: Run the board, verifier and scoring checks

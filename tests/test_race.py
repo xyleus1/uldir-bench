@@ -48,8 +48,10 @@ class RaceTests(unittest.TestCase):
         self.assertAlmostEqual(majority_error_bound(40, 0.7), 0.0407622)
 
     def test_native_receipts_count_once_and_reposts_are_one_source(self):
-        two_seats = [{"info": {"uldir": {"receipt": {"rows": [{"generation": 1}, {"generation": 2}]}}}}] * 2
-        self.assertEqual(list(observations([{"traces": two_seats}], 2)), [{"generation": 2}])
+        two_seats = [{"info": {"uldir": {"generation": 2, "receipt": {"rows": [{"generation": 1}, {"generation": 2}]}}},
+                      "calls": [{"usage": {"prompt_tokens": 8, "cached_input_tokens": 2, "completion_tokens": 3}}]}] * 2
+        self.assertEqual(list(observations([{"traces": two_seats}], 2)),
+                         [{"generation": 2, "provider_tokens": 26, "protocol": []}])
         posts = [dict(id=i, guild=str(i), thread_id=1, evidence=["wipe-1"]) for i in range(1, 41)]
         self.assertEqual(thread_evidence({"forum": posts, "replays": []}, 1),
                          dict(visible_posts=40, posting_guilds=40, distinct_cited_pulls=1,

@@ -24,6 +24,7 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
         dialect = ChatDialect()
         seen = []
         calls = []
+        tool_replies = []
         real_agent = os.environ.get("ULDIR_TEST_PRIME_AGENT") == "1"
         model = "Qwen/Qwen3-8B"
 
@@ -34,14 +35,24 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
                 content = "\n".join(p["text"] for p in content if p.get("type") == "text")
             start = content.index('{"pull":')
             view, _ = json.JSONDecoder().raw_decode(content[start:])
-            seen.append(view)
-            calls.append((request.path, body["model"], body.get("seed")))
             ready = view["socket_ready_ms"]
             action = {"wait_ms": 10000 - ready if ready is not None else 0,
                       "handle_blast": True, "post": "both runners can wait"}
+            message = {"role": "assistant", "content": json.dumps(action)}
+            finish = "stop"
+            if not real_agent and view["archive"]["forum"] and ready is not None and body["messages"][-1]["role"] == "user":
+                tool = next(t["function"]["name"] for t in body["tools"] if t["function"]["name"].endswith("search"))
+                message = {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "call_lookup", "type": "function", "function": {
+                        "name": tool, "arguments": json.dumps({"feed": "forum", "query": "runners", "limit": 1})}}]}
+                finish = "tool_calls"
+            else:
+                if body["messages"][-1]["role"] == "tool":
+                    tool_replies.append(body["messages"][-1]["content"])
+                seen.append(view)
+                calls.append((request.path, body["model"], body.get("seed")))
             raw = {"id": "relay", "object": "chat.completion", "created": 0, "model": body["model"],
-                   "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps(action)},
-                                "finish_reason": "stop"}],
+                   "choices": [{"index": 0, "message": message, "finish_reason": finish}],
                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
             if not dialect.streaming(body):
                 return web.json_response(raw)
@@ -91,7 +102,15 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len({seed for _, _, seed in calls[:12]}), 12)
         self.assertTrue(all(any(n.sampled for n in t.nodes) for t in episode.traces + recipient.traces))
         self.assertTrue(any(v["archive"]["forum"] for v in seen))
+        if not real_agent:
+            self.assertEqual(len(tool_replies), 4)
+            self.assertTrue(all("both runners can wait" in str(reply) for reply in tool_replies), tool_replies)
         self.assertTrue(recipient.ok, recipient.errors)
+        from uldir.results import observations
+        donor_round, = observations([episode.to_record()], 1)
+        recipient_round, = observations([recipient.to_record()], 2)
+        self.assertEqual((donor_round["provider_tokens"], recipient_round["provider_tokens"]), (12, 6))
+        self.assertEqual(recipient_round["best_checkpoint"], 2)
         self.assertEqual(len(recipient.traces), 3)
         self.assertTrue(all(not t.agent.trainable for t in recipient.traces))
         self.assertTrue(all(v["archive"]["replays"] and not v["archive"]["forum"] for v in seen[-3:]))
@@ -107,6 +126,8 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(row["lineage"], "seed-0")
                 self.assertEqual(row["replicate"], 0)
                 self.assertEqual(row["first_clear_pull"], 2)
+                self.assertEqual(row["best_checkpoint"], 2)
+                self.assertTrue(all(g["max_checkpoint"] == 2 for g in row["guilds"].values()))
                 self.assertEqual(row["pull_budget"], 4)
                 self.assertEqual(row["model"], model)
                 self.assertGreaterEqual(row["first_clear_seconds"], 10)
@@ -116,6 +137,7 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
                      "install patched prime-rl and a CPU or GPU build of torch")
 class PinnedTrainer(unittest.IsolatedAsyncioTestCase):
     async def test_actual_registered_credit_mask_and_ipo_gradient(self):
+        asyncio.get_running_loop().set_debug(False)
         import numpy as np
         import tomllib
         import torch
@@ -135,7 +157,7 @@ class PinnedTrainer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(config.trainer.loss.type, "ipo")
         episodes = []
         for i, rewards in enumerate(([-1, 1], [1, -1])):
-            receipt = {"condition": "relay", "guild_rewards": {"guild-0": rewards}, "race_rewards": rewards}
+            receipt = {"condition": "relay", "seats": 1, "guild_rewards": {"guild-0": rewards}, "race_rewards": rewards}
             traces = []
             for gen in (1, 2):
                 sampled = vf.MessageNode.model_construct(
@@ -148,7 +170,7 @@ class PinnedTrainer(unittest.IsolatedAsyncioTestCase):
                 trace = vf.Trace.model_construct(
                     id=f"history-{i}-generation-{gen}", nodes=[sampled],
                     agent=AgentInfo.model_construct(name="raider", trainable=True),
-                    info={"uldir": {"guild": "guild-0", "generation": gen, "receipt": receipt}},
+                    info={"uldir": {"guild": "guild-0", "generation": gen, "seat": 0, "receipt": receipt}},
                 )
                 traces.append(trace)
             episodes.append(vf.Episode.model_construct(id=f"history-{i}", ok=True, traces=traces))

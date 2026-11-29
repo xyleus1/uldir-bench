@@ -20,6 +20,7 @@ from verifiers.v1.clients.client import ModelRoute
 from training.rewards import practice_finish_seconds, race_reward
 from uldir.forum import RaceArchive
 from uldir.relay import resolve_relay
+from .board import BoardScope, BoardTools
 
 
 class RelayData(vf.TaskData):
@@ -28,8 +29,14 @@ class RelayData(vf.TaskData):
     paired_eval: bool = False
 
 
-class RelayTask(vf.Task[RelayData]):
-    pass
+class RelayTask(vf.Task[RelayData, BoardScope]):
+    board_scope: BoardScope | None = None
+
+    async def setup(self, trace, runtime):
+        if self.board_scope is not None:
+            trace.state.directory = self.board_scope.directory
+            trace.state.guild = self.board_scope.guild
+            trace.state.generation = self.board_scope.generation
 
 
 class RelayTasksetConfig(vf.TasksetConfig):
@@ -42,6 +49,10 @@ class RelayTasksetConfig(vf.TasksetConfig):
 class RelayTaskset(vf.Taskset[RelayTask, RelayTasksetConfig]):
     INFINITE = True
 
+    @classmethod
+    def toolsets(cls, config):
+        return [BoardTools(vf.SharedToolsetConfig())]
+
     def load(self):
         for i in count():
             seed, replicate = divmod(i, self.config.replicates_per_seed)
@@ -50,6 +61,7 @@ class RelayTaskset(vf.Taskset[RelayTask, RelayTasksetConfig]):
 
 
 class RelayConfig(vf.EnvConfig):
+    max_concurrent_agents: int = Field(40, ge=1)
     raider: vf.AgentConfig = vf.AgentConfig(harness={"id": "null"})
     guilds: int = Field(2, ge=1)
     seats: int = Field(20, ge=3, le=20)
@@ -74,6 +86,22 @@ def deposit(action, ready):
     return ready + delay if type(delay) is int and 0 <= delay <= 120_000 else None
 
 
+def qualify_citations(archive, generation, guild, action):
+    """Resolve references while this wave is still private. Old public IDs stay valid."""
+    refs = action.get("evidence")
+    checked = []
+    if isinstance(refs, list):
+        for ref in refs[:12]:
+            if not isinstance(ref, str) or ref in checked:
+                continue
+            try:
+                archive.replay(generation, guild, ref)
+            except ValueError:
+                continue
+            checked.append(ref)
+    action["evidence"] = checked
+
+
 def player_task(task, guild, seat, agent_user):
     role = ("left runner", "right runner", "blast handler")[seat] if seat < 3 else "raid adviser"
     prompt = (
@@ -84,7 +112,9 @@ def player_task(task, guild, seat, agent_user):
         'Return a JSON object using applicable fields: "wait_ms" (integer), "handle_blast" '
         '(boolean), "note" (private guild note), "post" (public text when the forum is open), '
         '"evidence" (visible replay IDs), or "request_test" (object with claim, change and prediction). '
-        'The left runner may set "try_test_next" to a visible test request ID for the next pull.'
+        'The left runner may set "try_test_next" to a visible test request ID for the next pull. '
+        'Use the board MCP search tool to find older findings or page back in one feed, and the '
+        'replay tool to read a cited completed pull. The board updates between pulls.'
     )
     return RelayTask(RelayData(idx=task.data.idx, prompt=None, system_prompt=prompt,
                                seed=task.data.seed, agent_user=agent_user))
@@ -127,7 +157,9 @@ class RelayEnv(vf.Env[RelayConfig]):
                     for guild in guilds:
                         for seat in range(config.seats):
                             route = paired_route(agents.raider, task, generation, guild, seat)
-                            start = agents.raider.interaction(player_task(task, guild, seat, agent_user), route=route)
+                            player = player_task(task, guild, seat, agent_user)
+                            player.board_scope = BoardScope(directory=work, generation=generation, guild=guild)
+                            start = agents.raider.interaction(player, route=route)
                             roots[guild, seat] = await sessions.enter_async_context(start)
                     started = monotonic()
                     clear_times = {}
@@ -136,6 +168,7 @@ class RelayEnv(vf.Env[RelayConfig]):
                     last_wave_wall = started
                     first_pulls = {}
                     attempts = dict.fromkeys(guilds, 0)
+                    checkpoints = dict.fromkeys(guilds, 0)
                     first_race_pull = None
                     stopped = set()
                     next_test = {}
@@ -177,28 +210,28 @@ class RelayEnv(vf.Env[RelayConfig]):
                         # The wave launched every active guild's pull before observing any result.
                         if first_race_pull is None and any(result.cleared for _, result, _, _ in outcomes):
                             first_race_pull = sum(attempts.values()) + len(active)
+                        if config.arm == "forum":
+                            for guild, (actions, *_) in zip(active, outcomes, strict=True):
+                                requested = actions[0].get("try_test_next")
+                                if archive.has_public_test(generation, requested):
+                                    next_test[guild] = requested
+                                for action in actions:
+                                    qualify_citations(archive, generation, guild, action)
                         for guild, (actions, result, elapsed, wall_elapsed) in zip(active, outcomes, strict=True):
                             archive.finish(generation, guild, pull, result)
                             attempts[guild] += 1
+                            checkpoints[guild] = max(checkpoints[guild], result.checkpoint)
                             if result.cleared:
                                 clear_times[guild] = elapsed
                                 clear_wall_times[guild] = wall_elapsed
                                 first_pulls[guild] = pull
-                            visible = views[guild]["archive"]
-                            available = {r["replay_id"] for r in visible["private"] + visible["replays"]
-                                         if "replay_id" in r}
-                            eligible_tests = {r["id"] for r in visible["forum"] if r["kind"] == "test_request"}
-                            requested = actions[0].get("try_test_next")
-                            if type(requested) is int and requested in eligible_tests:
-                                next_test[guild] = requested
                             for seat, action in enumerate(actions):
                                 key = f"p{pull}-s{seat}"
                                 note, post = action.get("note"), action.get("post")
                                 if isinstance(note, str) and note.strip():
                                     archive.note(generation, guild, note[:512], key=key)
                                 if config.arm == "forum":
-                                    refs = action.get("evidence", [])
-                                    evidence = [v for v in refs if isinstance(v, str) and v in available] if isinstance(refs, list) else []
+                                    evidence = action["evidence"]
                                     if isinstance(post, str) and post.strip():
                                         archive.post(generation, guild, post[:512], key=key, evidence=evidence)
                                     test = action.get("request_test")
@@ -217,11 +250,13 @@ class RelayEnv(vf.Env[RelayConfig]):
                     rows.append({"scenario": "relay-practice", "arm": config.arm, "seed": task.data.seed,
                                  "generation": generation, "pull_budget": config.pulls * config.guilds,
                                  "total_pulls": sum(attempts.values()),
+                                 "best_checkpoint": max(checkpoints.values()),
                                  "cleared": bool(clear_times), "first_clear_pull": first_race_pull,
                                  "first_clear_seconds": min(clear_times.values(), default=None),
                                  "race_seconds": elapsed, "wall_seconds": wall_elapsed,
                                  "first_clear_wall_seconds": min(clear_wall_times.values(), default=None),
-                                 "guilds": {g: {"pulls": attempts[g], "first_clear_pull": first_pulls.get(g),
+                                 "guilds": {g: {"pulls": attempts[g], "max_checkpoint": checkpoints[g],
+                                               "first_clear_pull": first_pulls.get(g),
                                                "first_clear_seconds": clear_times.get(g),
                                                "first_clear_wall_seconds": clear_wall_times.get(g), "cleared": g in clear_times}
                                             for g in guilds}})
@@ -233,7 +268,8 @@ class RelayEnv(vf.Env[RelayConfig]):
                     donor_output = config.export_donors / f"{uuid4().hex}.sqlite"
                     archive.export_public(generation, donor_output)
         condition = [task.data.name, config.arm, config.guilds, config.seats, config.pulls, config.beta, config.tau_seconds]
-        receipt = {"condition": condition, "guild_rewards": guild_rewards, "race_rewards": race_rewards,
+        receipt = {"condition": condition, "seats": config.seats, "paired_eval": task.data.paired_eval,
+                   "guild_rewards": guild_rewards, "race_rewards": race_rewards,
                    "rows": rows, "donor_hash": donor_hash, "exported_donor": str(donor_output) if donor_output else None}
         for trace, guild, generation, seat in completed:
             trace.info["uldir"] = {"guild": guild, "generation": generation, "seat": seat, "receipt": receipt}

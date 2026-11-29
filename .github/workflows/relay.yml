@@ -4,9 +4,29 @@ permissions:
   contents: read
 
 jobs:
+  trainer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Load the tagged trainer with CPU PyTorch
+        run: |
+          git submodule update --init --depth 1 upstream/msgboard upstream/prime-rl
+          git -C upstream/prime-rl -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 deps/verifiers deps/renderers
+          git -C upstream/prime-rl apply "$PWD/training/prime-rl-v0.11.0.patch"
+          uv venv --python 3.12
+          SETUPTOOLS_SCM_PRETEND_VERSION_FOR_VERIFIERS=0.4.1 uv pip install --prerelease=allow -e upstream/prime-rl/deps/verifiers -e upstream/msgboard
+          uv pip install --no-deps -e . -e environments/uldir -e upstream/prime-rl -e upstream/prime-rl/packages/prime-rl-configs -e upstream/prime-rl/deps/renderers
+          uv pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
+          uv pip install --prerelease=allow triton==3.9.0 beartype jaxtyping numpy datasets transformers==5.20.2 prime-pydantic-config 'prime-runs[train]' pyzmq msgspec msgpack loguru rich pyzstd pybase64 setproctitle uvloop wandb aiohttp aiolimiter tenacity psutil prometheus-client pillow tiktoken openai-harmony tokenizers safetensors
+      - name: Check sampled-token credit and a native IPO optimization step
+        env:
+          TORCH_DEVICE_BACKEND_AUTOLOAD: '0'
+        run: .venv/bin/python -m unittest discover -s tests -p 'test_training_native.py' -k PinnedTrainer -v
   realm:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Apply the encounter changes to HavenCore
@@ -16,6 +36,18 @@ jobs:
           c++ -std=c++17 -I"$RUNNER_TEMP/realm/src/server/scripts/Zandalar/Uldir" world/check_relay.cpp -o "$RUNNER_TEMP/check-relay"
           "$RUNNER_TEMP/check-relay"
           python -m unittest discover -s tests -p 'test_world*.py' -v
+          python world/check_topology.py "$RUNNER_TEMP/realm" --count 24
+      - name: Compile the three changed HavenCore translation units
+        env:
+          ULDIR_PRIVATE: /tmp/unused-uldir-game-data
+          DB_ROOT_PASSWORD: config_only
+        run: |
+          realm() { docker compose -p uldir-build -f "$RUNNER_TEMP/realm/docker-compose.yml" -f "$PWD/world/compose.yml" --profile tools "$@"; }
+          realm build dev-builder
+          realm run --no-deps --rm -T dev-builder sh -ec '
+            cmake -S /src -B /build -G Ninja -DSCRIPTS=static -DTOOLS=0 -DWITHOUT_GIT=1 -DNOPCH=1 -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-O0 -g0"
+            ninja -C /build -j2 src/server/scripts/CMakeFiles/scripts.dir/Zandalar/Uldir/boss_ghuun.cpp.o src/server/scripts/CMakeFiles/scripts.dir/Zandalar/Uldir/instance_uldir.cpp.o src/server/game/CMakeFiles/game.dir/Instances/InstanceScript.cpp.o
+          '
   leeroy:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

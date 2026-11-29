@@ -13,13 +13,14 @@ index b155b9d..2e796a4 100644
              buff = NOT_STARTED;
  
 diff --git a/src/server/scripts/Zandalar/Uldir/boss_ghuun.cpp b/src/server/scripts/Zandalar/Uldir/boss_ghuun.cpp
-index e567a25..ddffde7 100644
+index e567a25..578e2e8 100644
 --- a/src/server/scripts/Zandalar/Uldir/boss_ghuun.cpp
 +++ b/src/server/scripts/Zandalar/Uldir/boss_ghuun.cpp
-@@ -17,6 +17,10 @@
+@@ -17,6 +17,11 @@
  #include "AreaTrigger.h"
  #include "AreaTriggerAI.h"
  #include "InstanceScript.h"
++#include "EventProcessor.h"
 +#include "GameObject.h"
 +#include "GameObjectAI.h"
 +#include "GameTime.h"
@@ -27,7 +28,7 @@ index e567a25..ddffde7 100644
  #include "Map.h"
  #include "MotionMaster.h"
  #include "ObjectAccessor.h"
-@@ -27,6 +31,7 @@
+@@ -27,6 +32,7 @@
  #include "SpellScript.h"
  #include "TemporarySummon.h"
  #include "uldir.h"
@@ -35,7 +36,7 @@ index e567a25..ddffde7 100644
  
  enum Spells
  {
-@@ -131,7 +136,10 @@ enum Actions
+@@ -131,7 +137,10 @@ enum Actions
  {
      ACTION_POWER_MATRIX,
      ACTION_INIT_REORIGINATION_BLAST,
@@ -47,7 +48,7 @@ index e567a25..ddffde7 100644
  };
  
  enum Misc
-@@ -180,7 +188,11 @@ private:
+@@ -180,7 +189,11 @@ private:
              events.ScheduleEvent(EVENT_BLIGHTSPREADER_TENDRIL, 28s);
          DoCastSelf(SPELL_PERIODIC_ENERGY_GAIN);
          if (Creature* reoriginationDrive = me->FindNearestCreature(NPC_REORIGINATION_DRIVE, 150.0f, true))
@@ -59,7 +60,7 @@ index e567a25..ddffde7 100644
          if (Creature* darkYoung = me->FindNearestCreature(NPC_DARK_YOUNG, 150.0f, true))
          {            
              if (darkYoung->isDead())  
-@@ -364,10 +376,8 @@ private:
+@@ -364,10 +377,8 @@ private:
          CleanEncounter(instance, me);
      }
  
@@ -72,7 +73,7 @@ index e567a25..ddffde7 100644
  };
  
  //134107
-@@ -380,8 +390,9 @@ struct npc_power_matrix : ScriptedAI
+@@ -380,8 +391,9 @@ struct npc_power_matrix : ScriptedAI
          me->RemoveNpcFlag(UNIT_NPC_FLAG_SPELLCLICK);
          clicker->CastSpell(clicker, SPELL_POWER_MATRIX_COLLECT);
          me->RemoveAura(SPELL_POWER_MATRIX_COSMETICS);       
@@ -84,7 +85,7 @@ index e567a25..ddffde7 100644
  
          if (IsMythic())
              me->SummonCreature(NPC_MATRIX_SURGE, me->GetPosition(), TEMPSUMMON_MANUAL_DESPAWN);
-@@ -587,9 +598,11 @@ class spell_power_matrix_cast : public SpellScript
+@@ -587,9 +599,11 @@ class spell_power_matrix_cast : public SpellScript
                  }
              else
              {
@@ -99,7 +100,7 @@ index e567a25..ddffde7 100644
              }
          }
      }
-@@ -692,11 +705,32 @@ struct npc_reorigination_drive : public ScriptedAI
+@@ -692,11 +706,32 @@ struct npc_reorigination_drive : public ScriptedAI
  
  private: 
      bool reorigination_blast;
@@ -132,7 +133,7 @@ index e567a25..ddffde7 100644
          me->SetPowerType(POWER_ENERGY);
          me->SetPower(POWER_ENERGY, 0);
          me->SetMaxPower(POWER_ENERGY, 100);
-@@ -823,7 +857,7 @@ enum GhuunNonStatic
+@@ -823,7 +858,7 @@ enum GhuunNonStatic
  //163405 non-static ghuun
  struct boss_ghuun_non_static : public BossAI
  {
@@ -141,7 +142,7 @@ index e567a25..ddffde7 100644
      { 
          me->SetVisible(false);
          me->SetFaction(35);
-@@ -1172,8 +1206,35 @@ private:
+@@ -1172,8 +1207,35 @@ private:
      }
  };
  

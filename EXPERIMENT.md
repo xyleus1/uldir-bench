@@ -16,11 +16,13 @@ Compare a guild’s own return, the first clear anywhere in its race and the ret
 
 ## Launch order
 
+For the frozen comparison, pin Qwen3-8B weights and tokenizer to revision `b968826d9c46dd6066d109eabc6255188de91218` on every worker and record the image digest. Use the same served alias in all arms. Reserve INTELLECT-3.1 as a larger frozen comparator on the same tasks if the pilot yields both clears and wipes. Mixing checkpoints inside a race would make any gain from communication hard to interpret. [Qwen checkpoint](https://huggingface.co/Qwen/Qwen3-8B/tree/b968826d9c46dd6066d109eabc6255188de91218) · [Prime comparator and serving recipe](https://huggingface.co/PrimeIntellect/INTELLECT-3.1)
+
 | Stage | Run | Evidence to advance |
 | --- | --- | --- |
 | Relay software check | Two guilds, with known deposit timestamps. Delay B’s reply to A. Run a fresh set of seats on the public archive. | Matched private memory and replays, different outcomes when the reply arrives, one citation per pull. Verify traces and credit even when the donor wipes. |
 | First playable realm | One ordinary BfA player, then two runners, then one twenty-seat guild. | Login, reconnection, retained lockout, authenticated scoped controls, private realm telemetry. Confirm pickup, 3,000 ms and 3,001 ms deliveries, wipe and final phase against in-game observations. Validate all eight kills and opening equipment independently. |
-| Frozen pilot | Four guilds per arm, eight pulls per guild, three independent runs per arm. Up to 288 boss pulls. | Report per-arm clears, total pulls started when the first kill landed, tokens, wall time, cost per pull and server tick lag. A zero-clear or saturated task is a calibration result. Tune on new practice data. |
+| Frozen pilot | Four guilds per arm, eight pulls per guild, three independent runs per arm. Up to 288 boss pulls in one generation. | Report per-arm clears, total pulls started when the first kill landed, tokens, wall time, cost per pull and server tick lag. A zero-clear or saturated task is a calibration result. Tune on new practice data. |
 | Data collection | Compare first- and second-generation outcomes on matched tasks. Repeat the pilot design for two generations, up to 576 pulls. Fork sealed archives to fresh recipients and vary access to a finding. | Estimate paired differences per donor, then average across donors. Record model version, sampled tokens and behavior log-probabilities. Require both clears and wipes before choosing a training group size. |
 | Training and scale | Use the same trajectory schema and model for all three credit variants. Increase workers only after a measured pilot. | Verify an actual adapter weight update, broadcast and resume on the GPU worker pair. Evaluate with frozen weights and fresh archives, at the same budget. Larger runs need evidence that additional guilds improve discovery per token or reduce latency at an acceptable cost. |
 

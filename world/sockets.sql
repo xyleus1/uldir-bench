@@ -11,9 +11,14 @@ FROM gameobject
 WHERE map = 1861 AND guid IN (@left_guid, @right_guid)
   AND COALESCE(ScriptName, '') IN ('', 'go_uldir_matrix_left', 'go_uldir_matrix_right');
 
+SELECT COUNT(*) INTO @other_bindings
+FROM gameobject
+WHERE map = 1861 AND guid NOT IN (@left_guid, @right_guid)
+  AND ScriptName IN ('go_uldir_matrix_left', 'go_uldir_matrix_right');
+
 UPDATE gameobject
 SET ScriptName = IF(guid = @left_guid, 'go_uldir_matrix_left', 'go_uldir_matrix_right')
-WHERE @usable = 2 AND @left_guid <> @right_guid
+WHERE @usable = 2 AND @other_bindings = 0 AND @left_guid <> @right_guid
   AND guid IN (@left_guid, @right_guid) AND map = 1861;
-SELECT @usable AS verified_rows_required_two;
+SELECT @usable AS verified_rows_required_two, @other_bindings AS conflicting_rows_required_zero;
 COMMIT;

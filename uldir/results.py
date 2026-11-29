@@ -28,7 +28,18 @@ def observations(records, generation):
         if "traces" in record:
             if not record.get("ok", True) or not record["traces"]:
                 raise ValueError("incomplete native episode in evaluation input")
-            rows = record["traces"][0]["info"]["uldir"]["receipt"]["rows"]
+            receipt = record["traces"][0]["info"]["uldir"]["receipt"]
+            rows = receipt["rows"]
+            calls = [call for t in record["traces"] if t["info"]["uldir"].get("generation") == generation
+                     for call in t.get("calls", [])]
+            # Verifiers separates cache hits from prompt_tokens. Each provider call counts once.
+            tokens = None
+            if calls and all(call.get("usage") for call in calls):
+                tokens = sum(c["usage"]["prompt_tokens"] + (c["usage"].get("cached_input_tokens") or 0)
+                             + c["usage"]["completion_tokens"] for c in calls)
+            # The first two condition fields identify the fixture and its communication arm.
+            protocol = receipt.get("condition", [])[2:]
+            rows = (dict(row, provider_tokens=tokens, protocol=protocol) for row in rows)
         else:
             rows = (record,)
         for row in rows:
@@ -41,16 +52,20 @@ def compare(rows, baseline="replay", treatment="forum") -> dict:
     if baseline == treatment:
         raise ValueError("comparison requires two different arms")
     pairs = defaultdict(dict)
+    totals = {arm: {"races": 0, "clears": 0, "provider_tokens": 0, "races_with_token_usage": 0,
+                    "fastest_clear_seconds": None, "best_checkpoint": None}
+              for arm in (baseline, treatment)}
     scenario = None
     for row in rows:
         if row["arm"] not in (baseline, treatment):
             continue
         # Require the caller to select one task, checkpoint, generation and budget.
-        design = tuple(row[field] for field in ("scenario", "model", "generation", "pull_budget"))
+        design = tuple(row[field] for field in ("scenario", "model", "generation", "pull_budget")) + (
+            tuple(row.get("protocol", ())),)
         if scenario is None:
             scenario = design
         elif design != scenario:
-            raise ValueError("mixed scenarios, models, generations or budgets")
+            raise ValueError("mixed scenarios, models, generations, rosters, rewards or budgets")
         key = (row["lineage"], row["replicate"])
         if row["arm"] in pairs[key]:
             raise ValueError(f"duplicate observation for {key} and {row['arm']}")
@@ -60,6 +75,20 @@ def compare(rows, baseline="replay", treatment="forum") -> dict:
         if first is not None and (type(first) is not int or not 1 <= first <= cap):
             raise ValueError("first_clear_pull must be within budget or null")
         pairs[key][row["arm"]] = (int(first is not None), cap + 1 if first is None else first)
+        counts = totals[row["arm"]]
+        counts["races"] += 1
+        counts["clears"] += first is not None
+        if row.get("provider_tokens") is not None:
+            counts["races_with_token_usage"] += 1
+            counts["provider_tokens"] += row["provider_tokens"]
+        elapsed = row.get("first_clear_seconds")
+        if first is not None and elapsed is not None:
+            previous = counts["fastest_clear_seconds"]
+            counts["fastest_clear_seconds"] = elapsed if previous is None else min(previous, elapsed)
+        checkpoint = row.get("best_checkpoint")
+        if checkpoint is not None:
+            previous = counts["best_checkpoint"]
+            counts["best_checkpoint"] = checkpoint if previous is None else max(previous, checkpoint)
     if not pairs:
         raise ValueError("no matching observations")
     by_donor = defaultdict(list)
@@ -73,7 +102,11 @@ def compare(rows, baseline="replay", treatment="forum") -> dict:
     pulls = mean(mean(v[1] for v in descendants) for descendants in by_donor.values())
     # Each independent donor's mean paired clear difference is in [-1, 1].
     radius = 2 * sqrt(log(2 / 0.05) / (2 * len(by_donor)))
-    return {"baseline": baseline, "treatment": treatment, "independent_histories": len(by_donor),
+    for counts in totals.values():
+        if counts["races_with_token_usage"] != counts["races"]:
+            counts["provider_tokens"] = None
+    return {"baseline": baseline, "treatment": treatment, "observed_totals": totals,
+            "independent_histories": len(by_donor),
             "paired_recipients": len(pairs), "clear_rate_difference": clear,
             "pulls_saved": pulls, "fixed_sample_95pct_clear_difference":
                 [max(-1, clear - radius), min(1, clear + radius)]}

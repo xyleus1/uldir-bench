@@ -6,7 +6,7 @@ The task is `uldir-relay`. Two runners choose how long to wait at their respecti
 
 One Verifiers `Episode` is a two-generation history. A guild keeps its own raider interactions across wipes. At the boundary we seal the archive, close the sessions and create fresh ones in the same roles. Each recipient sees the private, replay or forum view its condition allows. All guilds in a pull wave choose from one pre-pull snapshot. A team that clears stops launching pulls. Other teams can finish their own attempts within the budget.
 
-For a server-confirmed success `S` (0 or 1), score `r = 2*S - 1 + beta*S*tau/(tau + elapsed)`. Elapsed time runs from release of that generation through the first verified clear. A failure is worth −1 at any elapsed time. The primary training arm uses `beta=0`. The latency arm uses `beta=0.1` and the same predeclared `tau` in seconds. In practice this clock includes host scheduling and inference. Compare latency on equivalent hardware.
+For a server-confirmed success `S` (0 or 1), score `r = 2*S - 1 + beta*S*tau/(tau + elapsed)`. A failure is worth −1 at any elapsed time. The primary training arm uses `beta=0`. The latency arm uses `beta=0.1` and the same predeclared `tau` in seconds. In the fixture each guild pays measured decision time plus the later scheduled socket deposit. A missing deposit consumes 129 game seconds, the latest legal time for a ready socket plus the maximum wait. The next wave waits for its slowest guild. All guilds pay between-wave host overhead. `first_clear_seconds` is the first clear on that clock and enters the reward. `race_seconds` includes the final wave, and `wall_seconds` records actual host elapsed time. A real realm must supply game timing. Compare latency on equivalent hardware.
 
 | Credit | Generation 1 decisions | Generation 2 decisions |
 | --- | --- | --- |
@@ -32,7 +32,16 @@ uv pip install --python .venv/bin/python --no-deps -e "$bench" -e "$bench/upstre
 uv run --no-sync python -m unittest discover -s "$bench/tests" -p 'test_training*.py' -v
 ```
 
-For a CPU-only integration checkout use the same source pins and install the CPU PyTorch and Triton packages for the trainer test, plus Verifiers and the project dependencies. The native evaluation test runs Verifiers' null harness against a scripted local HTTP endpoint and exercises both generations. A separate test passes typed Verifiers nodes through the registered algorithm, Prime's sample compiler, stale-token mask and IPO gradient on CPU. No downloaded model is required for these tests.
+The Linux evaluation test runs the null harness against a local HTTP responder. It covers two generations, then exports the donor generation and plays a fresh recipient on its sealed public state. With the agent image installed, `ULDIR_TEST_PRIME_AGENT=1` runs the same test through Prime Agent's ACP harness and Docker's framework-only network. Both modes check the intercepted role traces and full upstream model alias.
+
+```sh
+uv venv --python 3.12 .venv
+SETUPTOOLS_SCM_PRETEND_VERSION_FOR_VERIFIERS=0.4.1 uv pip install --python .venv/bin/python -e upstream/prime-rl/deps/verifiers -e upstream/msgboard
+uv pip install --python .venv/bin/python --no-deps -e . -e environments/uldir
+.venv/bin/python -m unittest discover -s tests -p 'test_training_native.py' -k NativeRelay -v
+```
+
+The separate `PinnedTrainer` test needs the patched release and its trainer-side dependencies, including CPU PyTorch and Triton for a CPU checkout. It passes typed Verifiers nodes through the registered algorithm, Prime's sample compiler, stale-token mask and IPO gradient. Neither integration test downloads a model.
 
 The GPU recipe assumes one trainer GPU, one inference GPU and a shared checkpoint directory. Each Docker seat must have the ordinary `raider` user, the pinned Prime Agent beta at `/opt/uldir/prime/prime-agent`, and its matching kernel at `/opt/uldir/kernel/bin/python`. Tag this image `uldir-seat:local` on each environment worker. The upstream ACP harness starts a process per session. Our adapter preserves the full Hugging Face model name on Prime's trace-scoped chat-completions transport. The runtime uses framework-only egress. [Verifiers ACP sessions](https://github.com/PrimeIntellect-ai/verifiers/blob/16cc409ec6c6512da99238598666f83daed20c2c/verifiers/v1/acp/__init__.py#L114-L141)
 
@@ -46,4 +55,6 @@ The recipe specifies Qwen3-8B, rank-32 LoRA and eight independent histories per 
 
 Read `episode.traces[0].info["uldir"]["receipt"]["rows"]` once per episode. The two rows include generation, visibility, model, scenario, history ID, matched seed, replicate, total started pulls, first-clear pull and elapsed seconds. A simultaneous wave counts every pull already launched when its first guild clears. The overall pull budget is guild count × per-guild limit; the `guilds` map records individual pull depths.
 
-For paired frozen-model evaluation set `env.taskset.paired_eval=true`, enumerate the desired `env.taskset.replicates_per_seed`, and request **one rollout per enumerated task** per visibility arm. These are matched starting fixtures. A true fork of the same donor archive needs a shared donor snapshot. Training gives independently sampled copies of the same task different history IDs. Multiple rows from one recipient or one history are dependent observations.
+For paired frozen-model evaluation set `env.taskset.paired_eval=true`, enumerate the desired `env.taskset.replicates_per_seed`, and request **one rollout per enumerated task** per visibility arm. The fixture seed controls readiness. The seed, replicate, generation, guild and seat index jointly derive a sampling seed for each role, matched across arms. Report the provider and runtime along with these seeds because GPU scheduling may affect reproducibility.
+
+Set `env.export_donors` to a private directory while running independent donor histories. Each episode exports generation one's sealed public archive into a new SQLite file. Start a separate frozen evaluation for each visibility arm with `env.donor_snapshot` pointing at **the same file**. This runs one recipient generation with fresh characters. The trace receipt identifies the lineage by the SHA-256 of the file, and a paired recipient replicate by its seed and replicate. Private notes and credentials stay behind. The scorer rejects attempts to train on these recipients. Training gives independently sampled copies of the same task different history IDs. Multiple rows from one recipient or one history are dependent observations.

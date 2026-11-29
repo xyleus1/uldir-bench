@@ -1,6 +1,6 @@
 --- a/packages/prime-rl-configs/src/prime_rl/configs/algorithm.py
 +++ b/packages/prime-rl-configs/src/prime_rl/configs/algorithm.py
-@@ -176,6 +176,11 @@
+@@ -176,6 +176,17 @@
          and their rewards, so they run on any env and the base does nothing;
          override where the credit assignment encodes an env's episode structure.
          Called once per train env after algorithm inheritance resolves."""
@@ -9,10 +9,16 @@
 +class UldirAlgoConfig(BaseAlgoConfig):
 +    type: Literal["uldir"] = "uldir"
 +    credit: Literal["guild", "race", "lineage"] = "lineage"
++
++    def validate_env(self, env_config: vf.EnvConfig) -> None:
++        if getattr(env_config, "donor_snapshot", None) is not None:
++            raise ValueError("frozen donor recipients are evaluation only")
++        if getattr(env_config.taskset, "paired_eval", False):
++            raise ValueError("training baselines require independent sampling seeds")
  
  
  class GRPOAlgoConfig(BaseAlgoConfig):
-@@ -377,6 +382,7 @@
+@@ -377,6 +388,7 @@
  
  AlgoConfig: TypeAlias = Annotated[
      GRPOAlgoConfig

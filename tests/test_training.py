@@ -56,19 +56,17 @@ class Rewards(unittest.TestCase):
             check_sampled_node(sample)
 
     def test_independent_chains_not_actor_votes(self):
-        first = {"condition": "easy", "race_rewards": [-1, 1],
+        first = {"condition": "easy", "seats": 1, "race_rewards": [-1, 1],
                  "guild_rewards": {"guild-a": [-1, 1], "guild-b": [-1, -1]}}
-        second = {"condition": "easy", "race_rewards": [1, -1],
+        second = {"condition": "easy", "seats": 1, "race_rewards": [1, -1],
                   "guild_rewards": {"guild-a": [-1, -1], "guild-b": [1, -1]}}
         episodes = []
         for i, receipt in enumerate((first, second)):
             traces = [
-                SimpleNamespace(info={"uldir": {"guild": g, "generation": t, "receipt": receipt}},
+                SimpleNamespace(info={"uldir": {"guild": g, "generation": t, "seat": 0, "receipt": receipt}},
                                 nodes=[node()], advantage=None)
                 for t in (1, 2) for g in receipt["guild_rewards"]
             ]
-            if i:
-                traces.append(traces[-1])  # An extra root cannot move a race's baseline.
             episodes.append(SimpleNamespace(id=str(i), traces=traces))
 
         def assign(arm):
@@ -79,3 +77,9 @@ class Rewards(unittest.TestCase):
         self.assertEqual(assign("lineage"), [0, 0, 1, 1])
         self.assertEqual(assign("race"), [-1, -1, 1, 1])
         self.assertEqual(assign("guild"), [0, -1, 1, 0])
+        episodes[1].traces.append(episodes[1].traces[-1])
+        with self.assertRaisesRegex(ValueError, "roster"):
+            assign("lineage")
+        del episodes[1].traces[-2:]
+        with self.assertRaisesRegex(ValueError, "roster"):
+            assign("lineage")

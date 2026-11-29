@@ -287,6 +287,21 @@ class RaceArchive:
                       "_pull": tag, "test_id": test_id}
             return self._message(self._starts, record, str(pull))["id"]
 
+    def has_public_test(self, generation, test_id):
+        """Allow registration of an earlier public request, including one found by search."""
+        if self.arm != "forum" or type(test_id) is not int or not 0 < test_id <= 2**63 - 1:
+            return False
+        with self._lock:
+            self._generation(generation, writing=False)
+            try:
+                revisions = self._client.revisions(self._forum, test_id)
+            except BoardError as err:
+                if err.status == 404:
+                    return False
+                raise
+            record = json.loads(revisions[0]["body"])
+            return record["kind"] == "test_request" and record["generation"] <= generation
+
     def finish(self, generation, guild, pull, result: RelayResult):
         """Publish one trusted terminal result. Reusing the pull with a different body conflicts."""
         with self._lock:
@@ -382,22 +397,26 @@ class RaceArchive:
             row.pop("_pull", None)
             return dict(row, id=msg["id"])
 
-    def view(self, generation, guild, *, limit=12, query="", before=None):
+    def view(self, generation, guild, *, limit=12, query="", before=None, feed=None):
         """Newest first per feed. Use the oldest returned global message id as an exclusive cursor."""
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("limit must be within 1..100 per feed")
         if before is not None and (type(before) is not int or before < 1):
             raise ValueError("before must be a positive message id")
+        if feed not in (None, "private", "replays", "forum"):
+            raise ValueError("unknown feed")
         # Treat input as search words. Agent text cannot select another msgboard channel.
         terms = " ".join(re.findall(r"\w+", query))
         with self._lock:
             cutoff = self._generation(generation, writing=False) or {}
             owner = self._owner(generation, guild)
-            notes = self._recent(self._notes(owner), terms, limit, before, None)
-            own = self._recent(self._replays, f"{owner} {terms}".strip(), limit, before, cutoff.get("replays"))
-            private = sorted(notes + own, key=lambda r: -r["id"])[:limit]
+            private = []
+            if feed in (None, "private"):
+                notes = self._recent(self._notes(owner), terms, limit, before, None)
+                own = self._recent(self._replays, f"{owner} {terms}".strip(), limit, before, cutoff.get("replays"))
+                private = sorted(notes + own, key=lambda r: -r["id"])[:limit]
             replays = (self._recent(self._replays, terms, limit, before, cutoff.get("replays"), skip_owner=owner)
-                       if self.arm != "private" else [])
+                       if self.arm != "private" and feed in (None, "replays") else [])
             forum = (self._recent(self._forum, terms, limit, before, cutoff.get("forum"))
-                     if self.arm == "forum" else [])
+                     if self.arm == "forum" and feed in (None, "forum") else [])
             return {"private": private, "replays": replays, "forum": forum}

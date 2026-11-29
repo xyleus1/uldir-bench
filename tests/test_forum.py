@@ -7,9 +7,40 @@ import unittest
 from msgboard.client import BoardError
 from uldir.forum import RaceArchive
 from uldir.relay import resolve_relay
+from uldir.scoped_board import open_reader
 
 
 class RaceArchiveTests(unittest.TestCase):
+    def test_scoped_reader_searches_past_first_page_and_resolves_only_visible_evidence(self):
+        with TemporaryDirectory() as tmp:
+            for arm in ("private", "replay", "forum"):
+                path = Path(tmp) / arm
+                with RaceArchive(path, arm) as live:
+                    live.note(1, "a", "amber first", key="a0")
+                    live.note(1, "b", "amber secret", key="b0")
+                    hidden = live.finish(1, "b", 1, resolve_relay(100, 500))
+                    for i in range(13):
+                        live.note(1, "a", f"fresh {i}", key=str(i))
+                    old_test = None
+                    if arm == "forum":
+                        old_test = live.request_test(1, "b", "amber socket", "wait", "charged", key="probe")
+                        for i in range(13):
+                            live.post(1, "b", f"newer {i}", key=str(i))
+                        self.assertTrue(live.has_public_test(1, old_test))
+                    with open_reader(path) as reader:
+                        latest = reader.view(1, "a", feed="private")["private"]
+                        self.assertEqual(len(latest), 12)
+                        older = reader.view(1, "a", query="amber", before=latest[-1]["id"], feed="private")
+                        self.assertEqual([r["text"] for r in older["private"]], ["amber first"])
+                        hits = reader.view(1, "a", query="amber", feed="forum")["forum"]
+                        self.assertEqual([r["id"] for r in hits], [old_test] if arm == "forum" else [])
+                        if arm == "private":
+                            with self.assertRaises(ValueError):
+                                reader.replay(1, "a", hidden)
+                        else:
+                            self.assertEqual(reader.replay(1, "a", hidden)["guild"], "b")
+                    self.assertFalse(live.has_public_test(1, 99999))
+
     def test_portable_frozen_donor_projects_arms_and_preserves_citations(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp)

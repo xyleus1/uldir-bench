@@ -28,9 +28,15 @@ def check_sampled_node(node, dispatch_version=None):
 
 def score_chains(episodes, credit, trainable_traces, assign_advantages, trainable_nodes):
     """Called by the tagged prime-rl Algorithm.score_group hook."""
-    if any(trace.info.get("uldir", {}).get("receipt", {}).get("donor_hash")
-           for episode in episodes for trace in episode.traces):
-        raise ValueError("frozen donor recipients are evaluation only")
+    for episode in episodes:
+        for trace in episode.traces:
+            receipt = trace.info.get("uldir", {}).get("receipt", {})
+            if receipt.get("donor_hash"):
+                raise ValueError("frozen donor recipients are evaluation only")
+            if receipt.get("paired_eval"):
+                raise ValueError("training baselines require independent sampling seeds")
+    if len({episode.id for episode in episodes}) != len(episodes):
+        raise ValueError("a rollout history cannot occur twice in its own baseline group")
     chains = {}
     for episode, trace in trainable_traces(episodes):
         data = trace.info["uldir"]
@@ -47,7 +53,7 @@ def score_chains(episodes, credit, trainable_traces, assign_advantages, trainabl
         dispatch_version = getattr(getattr(work, "policy", None), "start", None)
         for node in trainable_nodes(trace):
             check_sampled_node(node, dispatch_version)
-        traces.append((trace, guild, generation))
+        traces.append((trace, guild, generation, data["seat"]))
 
     if len(chains) != len(episodes) or len(chains) < 2:
         # An infrastructure failure makes the cohort incomplete. Unassigned nodes
@@ -55,9 +61,14 @@ def score_chains(episodes, credit, trainable_traces, assign_advantages, trainabl
         return
     first = next(iter(chains.values()))[0]
     guilds = set(first["guild_rewards"])
-    for receipt, _ in chains.values():
-        if set(receipt["guild_rewards"]) != guilds or receipt["condition"] != first["condition"]:
+    for receipt, traces in chains.values():
+        if (set(receipt["guild_rewards"]) != guilds or receipt["condition"] != first["condition"]
+                or receipt["seats"] != first["seats"]):
             raise ValueError("RLOO requires independent chains from the same task condition")
+        expected = {(g, t, s) for g in guilds for t in (1, 2) for s in range(receipt["seats"])}
+        observed = [(g, t, s) for _, g, t, s in traces]
+        if set(observed) != expected or len(observed) != len(expected):
+            raise ValueError("missing or duplicate generation/guild/seat in the training roster")
 
     # The guild arm compares corresponding guilds across replicas. The other two
     # arms receive one shared race return no matter how many guilds or roots ran.
@@ -71,6 +82,6 @@ def score_chains(episodes, credit, trainable_traces, assign_advantages, trainabl
         ]
         by_key[key] = leave_one_out(chain_returns)
     for index, (_, traces) in enumerate(chains.values()):
-        for trace, guild, generation in traces:
+        for trace, guild, generation, _ in traces:
             key = guild if credit == "guild" else None
             assign_advantages(trace, by_key[key][index][generation - 1])
