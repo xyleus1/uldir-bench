@@ -19,7 +19,7 @@ jobs:
           SETUPTOOLS_SCM_PRETEND_VERSION_FOR_VERIFIERS=0.4.1 uv pip install --prerelease=allow -e upstream/prime-rl/deps/verifiers -e upstream/msgboard
           uv pip install --no-deps -e . -e environments/uldir -e upstream/prime-rl -e upstream/prime-rl/packages/prime-rl-configs -e upstream/prime-rl/deps/renderers
           uv pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
-          uv pip install --prerelease=allow triton==3.9.0 beartype jaxtyping numpy datasets transformers==5.20.2 prime-pydantic-config 'prime-runs[train]' pyzmq msgspec msgpack loguru rich pyzstd pybase64 setproctitle uvloop wandb aiohttp aiolimiter tenacity psutil prometheus-client pillow tiktoken openai-harmony tokenizers safetensors
+          uv pip install --prerelease=allow triton==3.9.0 flash-linear-attention==0.6.0 beartype jaxtyping numpy datasets transformers==5.20.2 prime-pydantic-config 'prime-runs[train]' pyzmq msgspec msgpack loguru rich pyzstd pybase64 setproctitle uvloop wandb aiohttp aiolimiter tenacity psutil prometheus-client pillow tiktoken openai-harmony tokenizers safetensors
       - name: Check sampled-token credit and a native IPO optimization step
         env:
           TORCH_DEVICE_BACKEND_AUTOLOAD: '0'

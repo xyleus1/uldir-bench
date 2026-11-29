@@ -1,14 +1,17 @@
 """Integration with tagged Verifiers, optionally the patched prime-rl CPU trainer."""
 
 import asyncio
+from contextlib import nullcontext
 from hashlib import file_digest
 import importlib.util
 import json
 import math
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 @unittest.skipUnless(importlib.util.find_spec("verifiers") and importlib.util.find_spec("uldir_relay"),
@@ -148,7 +151,16 @@ class PinnedTrainer(unittest.IsolatedAsyncioTestCase):
         from prime_rl.orchestrator.algo import build_algorithm
         from prime_rl.orchestrator.train_sink import mask_stale_tokens
         from prime_rl.orchestrator.trajectories import trace_to_samples
-        from prime_rl.trainer.rl.loss import IPOLoss, LossInputs
+        # Prime's models package registers every GPU architecture on import. The CPU
+        # loss test loads real lm_head and its real dependencies through the package
+        # path, skipping only those unrelated hardware-specific model registrations.
+        name = "prime_rl.trainer.models"
+        context = nullcontext()
+        if not torch.cuda.is_available() and name not in sys.modules:
+            spec = importlib.util.find_spec(name)
+            context = patch.dict(sys.modules, {name: importlib.util.module_from_spec(spec)})
+        with context:
+            from prime_rl.trainer.rl.loss import IPOLoss, LossInputs
 
         recipe = Path(__file__).resolve().parents[1] / "training" / "relay.toml"
         config = RLConfig.model_validate(tomllib.loads(recipe.read_text()))

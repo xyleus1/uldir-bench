@@ -89,8 +89,19 @@ for GUILD in $projects; do
     [ "$stamp" = "$OPENING_SHA256" ] || { echo "$GUILD starting fixture mismatch" >&2; exit 1; }
 done
 printf '%s\n' "$projects" | xargs -r -P 2 -n 1 sh -ec '
-    dc() { docker compose -p "$1" -f "$CORE_BUILD/docker-compose.yml" -f "$WORLD/compose.yml" start --wait "$2"; }
-    dc "$1" mysql && dc "$1" worldserver && dc "$1" bnetserver
+    guild=$1
+    dc() { docker compose -p "$guild" -f "$CORE_BUILD/docker-compose.yml" -f "$WORLD/compose.yml" "$@"; }
+    dc start mysql
+    mysql_id=$(dc ps -aq mysql)
+    while :; do
+        case "$(docker inspect -f "{{.State.Status}} {{.State.Health.Status}}" "$mysql_id")" in
+            "running healthy") break ;;
+            "running starting") sleep 2 ;;
+            *) echo "$guild database failed readiness" >&2; exit 1 ;;
+        esac
+    done
+    dc start worldserver
+    dc start bnetserver
 ' _
 ```
 

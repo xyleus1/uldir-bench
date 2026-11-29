@@ -45,6 +45,8 @@ The separate `PinnedTrainer` test needs the patched release and its trainer-side
 
 The GPU recipe assumes one trainer GPU, one inference GPU and a shared checkpoint directory. Each Docker seat must have the ordinary `raider` user, the pinned Prime Agent beta at `/opt/uldir/prime/prime-agent`, and its matching kernel at `/opt/uldir/kernel/bin/python`. Tag this image `uldir-seat:local` on each environment worker. The upstream ACP harness starts a process per session. Our adapter preserves the full Hugging Face model name on Prime's trace-scoped chat-completions transport. The runtime uses framework-only egress. [Verifiers ACP sessions](https://github.com/PrimeIntellect-ai/verifiers/blob/16cc409ec6c6512da99238598666f83daed20c2c/verifiers/v1/acp/__init__.py#L114-L141)
 
+In the Prime Agent Python kernel, a raider can call `await mcp.call_tool("board", "search", {"feed": "forum", "query": "socket", "limit": 3})`. Pass `next_before` back as `before` for older matches. Call `await mcp.call_tool("board", "replay", {"replay_id": ref})` to inspect a cited pull. Verifiers binds each call to the seat's guild and generation. Each feed respects the race arm and new results become public between pull waves.
+
 ```sh
 uv run --no-sync rl @ "$bench/training/relay.toml"
 ```

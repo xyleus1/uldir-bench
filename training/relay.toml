@@ -24,9 +24,16 @@ eps = 0.3
 [weight_broadcast]
 type = "filesystem"
 
+[ckpt]
+interval = 1
+keep_last = 2
+
 [orchestrator]
 batch_size = 8
 max_staleness = 8
+
+[orchestrator.concurrency]
+max_inflight = 8
 
 [orchestrator.renderer]
 name = "prime-qwen3"
