@@ -106,8 +106,8 @@ def check_inference(base_url=None, *, served_model=None, exercise_tool=True, tra
                   "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}
         payload = {"model": served, "messages": [{"role": "user", "content": "Call the ready tool."}],
                    "tools": [{"type": "function", "function": schema}],
-                   "tool_choice": "auto", "max_tokens": 128, "temperature": 0,
-                   "chat_template_kwargs": {"enable_thinking": False}}
+                   "tool_choice": "auto", "max_tokens": 512, "temperature": 0,
+                   "chat_template_kwargs": {"reasoning_effort": "low"}}
         result = _read_json(base + "/chat/completions", payload, timeout=180)
         try:
             choice, = result["choices"]

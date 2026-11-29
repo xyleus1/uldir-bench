@@ -40,6 +40,7 @@ class InferenceTests(unittest.TestCase):
                 payload = json.loads(request.data)
                 self.assertEqual(payload["model"], served)
                 self.assertEqual(payload["tool_choice"], "auto")
+                self.assertEqual(payload["chat_template_kwargs"], {"reasoning_effort": "low"})
                 data = {"model": served, "choices": [{"finish_reason": "tool_calls", "message":
                         {"tool_calls": [{"type": "function", "function": {"name": tool, "arguments": "{}"}}]}}]}
             return io.BytesIO(json.dumps(data).encode())
