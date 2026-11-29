@@ -1,17 +1,14 @@
 """Integration with tagged Verifiers, optionally the patched prime-rl CPU trainer."""
 
 import asyncio
-from contextlib import nullcontext
 from hashlib import file_digest
 import importlib.util
 import json
 import math
 import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 
 @unittest.skipUnless(importlib.util.find_spec("verifiers") and importlib.util.find_spec("uldir_relay"),
@@ -43,11 +40,15 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
                       "handle_blast": True, "post": "both runners can wait"}
             message = {"role": "assistant", "content": json.dumps(action)}
             finish = "stop"
-            if not real_agent and view["archive"]["forum"] and ready is not None and body["messages"][-1]["role"] == "user":
-                tool = next(t["function"]["name"] for t in body["tools"] if t["function"]["name"].endswith("search"))
+            if view["archive"]["forum"] and ready is not None and body["messages"][-1]["role"] == "user":
+                args = {"feed": "forum", "query": "runners", "limit": 1}
+                if real_agent:
+                    tool, args = "ipython", {"code": f"from rlm import mcp\nprint(await mcp.call_tool('board', 'search', {args!r}))"}
+                else:
+                    tool = next(t["function"]["name"] for t in body["tools"] if t["function"]["name"].endswith("search"))
                 message = {"role": "assistant", "content": None, "tool_calls": [{
                     "id": "call_lookup", "type": "function", "function": {
-                        "name": tool, "arguments": json.dumps({"feed": "forum", "query": "runners", "limit": 1})}}]}
+                        "name": tool, "arguments": json.dumps(args)}}]}
                 finish = "tool_calls"
             else:
                 if body["messages"][-1]["role"] == "tool":
@@ -105,9 +106,8 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len({seed for _, _, seed in calls[:12]}), 12)
         self.assertTrue(all(any(n.sampled for n in t.nodes) for t in episode.traces + recipient.traces))
         self.assertTrue(any(v["archive"]["forum"] for v in seen))
-        if not real_agent:
-            self.assertEqual(len(tool_replies), 4)
-            self.assertTrue(all("both runners can wait" in str(reply) for reply in tool_replies), tool_replies)
+        self.assertEqual(len(tool_replies), 4)
+        self.assertTrue(all("both runners can wait" in str(reply) for reply in tool_replies), tool_replies)
         self.assertTrue(recipient.ok, recipient.errors)
         from uldir.results import observations
         donor_round, = observations([episode.to_record()], 1)
@@ -151,16 +151,8 @@ class PinnedTrainer(unittest.IsolatedAsyncioTestCase):
         from prime_rl.orchestrator.algo import build_algorithm
         from prime_rl.orchestrator.train_sink import mask_stale_tokens
         from prime_rl.orchestrator.trajectories import trace_to_samples
-        # Prime's models package registers every GPU architecture on import. The CPU
-        # loss test loads real lm_head and its real dependencies through the package
-        # path, skipping only those unrelated hardware-specific model registrations.
-        name = "prime_rl.trainer.models"
-        context = nullcontext()
-        if not torch.cuda.is_available() and name not in sys.modules:
-            spec = importlib.util.find_spec(name)
-            context = patch.dict(sys.modules, {name: importlib.util.module_from_spec(spec)})
-        with context:
-            from prime_rl.trainer.rl.loss import IPOLoss, LossInputs
+        from prime_rl.trainer.rl.loss import IPOLoss, LossInputs
+        from prime_rl.trainer.models.layers.lora.linear import LoRALinear
 
         recipe = Path(__file__).resolve().parents[1] / "training" / "relay.toml"
         config = RLConfig.model_validate(tomllib.loads(recipe.read_text()))
@@ -180,7 +172,7 @@ class PinnedTrainer(unittest.IsolatedAsyncioTestCase):
                                      WeightVersionSpan(version="1", start=1, end=2)],
                 )
                 trace = vf.Trace.model_construct(
-                    id=f"history-{i}-generation-{gen}", nodes=[sampled],
+                    id=f"history-{i}-generation-{gen}", nodes=[sampled], ok=True, is_completed=True,
                     agent=AgentInfo.model_construct(name="raider", trainable=True),
                     info={"uldir": {"guild": "guild-0", "generation": gen, "seat": 0, "receipt": receipt}},
                 )
@@ -192,6 +184,7 @@ class PinnedTrainer(unittest.IsolatedAsyncioTestCase):
         np.testing.assert_array_equal(g1.nodes[0].advantages, [0, 0])
         np.testing.assert_array_equal(g2.nodes[0].advantages, [1, 1])
         sample, = trace_to_samples(g2)
+        np.testing.assert_array_equal(sample.advantages, [0, 1, 1])
         self.assertEqual(mask_stale_tokens(sample, g2.branches[0], fallback=1, min_version=1), 1)
         np.testing.assert_array_equal(sample.mask, [False, False, True])
 
@@ -205,3 +198,23 @@ class PinnedTrainer(unittest.IsolatedAsyncioTestCase):
         ))
         result.loss.backward()
         torch.testing.assert_close(current.grad, torch.tensor([-1.25, 0., 0.]))
+
+        # The released LoRA layer freezes its base and initializes B at zero.
+        # Increase the probability of action 0 using this episode's actual advantage.
+        torch.manual_seed(17)
+        base = torch.nn.Linear(4, 2, bias=False)
+        layer = LoRALinear(base, rank=config.trainer.model.lora.rank, alpha=config.trainer.model.lora.alpha)
+        x = torch.tensor([[1., 0., .5, -.5]])
+        before = base.weight.detach().clone()
+        old = layer(x).log_softmax(-1)[0, :1].detach()
+        optimizer = torch.optim.AdamW([layer.lora_A, layer.lora_B], lr=.01, weight_decay=0)
+        loss = IPOLoss(config.trainer.loss).loss(LossInputs(
+            trainer_logprobs=layer(x).log_softmax(-1)[0, :1], inference_logprobs=old, ref_logprobs=None,
+            advantages=torch.tensor([float(g2.nodes[0].advantages[0])]), loss_mask=torch.ones(1, dtype=torch.bool),
+        )).loss
+        loss.backward()
+        optimizer.step()
+        self.assertTrue(torch.equal(base.weight, before))
+        self.assertIsNone(base.weight.grad)
+        self.assertTrue(torch.any(layer.lora_B != 0))
+        self.assertGreater(layer(x).log_softmax(-1)[0, 0].item(), old.item())
