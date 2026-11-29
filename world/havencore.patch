@@ -228,11 +228,38 @@ index 941a31d..ae5feeb 100644
      }
  
      void Initialize() override
-@@ -40,14 +46,28 @@ struct instance_uldir : public InstanceScript
+@@ -40,14 +46,55 @@ struct instance_uldir : public InstanceScript
          LoadDoorData(doorData);
      }
  
 -    void OnGameObjectCreate(GameObject* go) override
++    void OnPlayerEnter(Player* player) override
++    {
++        InstanceScript::OnPlayerEnter(player);
++        if (instance->GetDifficultyID() == DIFFICULTY_MYTHIC_RAID)
++            TC_LOG_INFO("server.uldir", "ULDIR_PLAYER {\"character\":\"%s\",\"instance\":%u,\"map\":1861,\"difficulty\":16}",
++                player->GetName().c_str(), instance->GetInstanceId());
++    }
++
++    uint32 windowMs = 0, ticks = 0, longestTick = 0;
++
++    void Update(uint32 diff) override
++    {
++        InstanceScript::Update(diff);
++        if (instance->GetDifficultyID() != DIFFICULTY_MYTHIC_RAID)
++            return;
++        windowMs += diff;
++        ++ticks;
++        if (diff > longestTick)
++            longestTick = diff;
++        if (windowMs >= 10000)
++        {
++            TC_LOG_INFO("server.uldir", "ULDIR_TICK {\"instance\":%u,\"elapsed_ms\":%u,\"ticks\":%u,\"max_ms\":%u}",
++                instance->GetInstanceId(), windowMs, ticks, longestTick);
++            windowMs = ticks = longestTick = 0;
++        }
++    }
++
 +    bool SetBossState(uint32 id, EncounterState state) override
      {
 -        switch (go->GetEntry())

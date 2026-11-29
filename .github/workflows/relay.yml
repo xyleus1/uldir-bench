@@ -41,7 +41,7 @@ jobs:
           "$RUNNER_TEMP/check-relay"
           python -m unittest discover -s tests -p 'test_world*.py' -v
           python world/check_topology.py "$RUNNER_TEMP/realm" --scale real
-      - name: Compile the three changed HavenCore translation units
+      - name: Compile the changed encounter and roster sources
         env:
           ULDIR_PRIVATE: /tmp/unused-uldir-game-data
           DB_ROOT_PASSWORD: config_only
@@ -50,7 +50,7 @@ jobs:
           realm build dev-builder
           realm run --no-deps --rm -T dev-builder sh -ec '
             cmake -S /src -B /build -G Ninja -DSCRIPTS=static -DTOOLS=0 -DWITHOUT_GIT=1 -DNOPCH=1 -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-O0 -g0"
-            ninja -C /build -j2 src/server/scripts/CMakeFiles/scripts.dir/Zandalar/Uldir/boss_ghuun.cpp.o src/server/scripts/CMakeFiles/scripts.dir/Zandalar/Uldir/instance_uldir.cpp.o src/server/game/CMakeFiles/game.dir/Instances/InstanceScript.cpp.o
+            ninja -C /build -j2 src/server/scripts/CMakeFiles/scripts.dir/Custom/stage_players.cpp.o src/server/scripts/CMakeFiles/scripts.dir/Zandalar/Uldir/boss_ghuun.cpp.o src/server/scripts/CMakeFiles/scripts.dir/Zandalar/Uldir/instance_uldir.cpp.o src/server/game/CMakeFiles/game.dir/Instances/InstanceScript.cpp.o
           '
   leeroy:
     runs-on: ubuntu-24.04

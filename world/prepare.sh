@@ -9,6 +9,11 @@ if [ ! -e "$target" ]; then
     git clone --quiet --no-checkout -- "$upstream" "$target"
     git -C "$target" checkout --quiet --detach "$pin"
 fi
+# Keep fixture creation out of the game-facing adapter. Only the template mounts the roster.
+if ! git -C "$target" apply --reverse --check "$world/staging.patch" 2>/dev/null; then
+    git -C "$target" apply "$world/staging.patch"
+fi
+cp "$world/stage_players.cpp" "$target/src/server/scripts/Custom/stage_players.cpp"
 if [ "$(git -C "$target" rev-parse HEAD)" != "$pin" ]; then
     echo "HavenCore checkout must be at $pin" >&2
     exit 1

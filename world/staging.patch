@@ -1,0 +1,20 @@
+diff --git a/src/server/scripts/Custom/custom_script_loader.cpp b/src/server/scripts/Custom/custom_script_loader.cpp
+--- a/src/server/scripts/Custom/custom_script_loader.cpp
++++ b/src/server/scripts/Custom/custom_script_loader.cpp
+@@ -21,6 +21,7 @@ void AddSC_custom_npcs();
+ void AddSC_custom_player_script();
+ void AddSC_XpWeekend();
+ void AddSC_solocraft();
++void AddSC_uldir_opening();
+ 
+ // ADM declaration begin
+ // ADM declaration end
+@@ -30,6 +31,7 @@ void AddSC_solocraft();
+ // void Add${NameOfDirectory}Scripts()
+ void AddCustomScripts()
+ {
++    AddSC_uldir_opening();
+     AddSC_custom_npcs();
+     AddSC_custom_player_script();
+ 	AddSC_XpWeekend();
+
