@@ -1,0 +1,97 @@
+import contextlib
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+from uldir import stage
+
+
+class StageTests(unittest.TestCase):
+    def test_smoke_is_separate_and_scale_is_one_switch(self):
+        for scale, groups in (("test", 2), ("real", 100)):
+            with patch.object(stage, "_run", side_effect=AssertionError):
+                result = stage.stage(scale, dry_run=True)
+                self.assertEqual(result["race_seats"], 20 * groups)
+                self.assertEqual(result["smoke_seats"], 1)
+                smoke = stage.stage(scale, dry_run=True, smoke_only=True)
+                self.assertNotIn("race_manifest", smoke)
+                self.assertEqual(smoke["race_seats"], 0)
+
+    def test_old_or_inactive_client_rejected_before_import(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Data").mkdir()
+            retail = root / "_retail_"
+            retail.mkdir()
+            (retail / "Wow.exe").touch()
+            info = root / ".build.info"
+            for ver, active in (("8.3.7.35662", "0"), ("3.3.5.12340", "1")):
+                info.write_text(f"Version!STRING:0|Active!DEC:1\n{ver}|{active}\n")
+                with self.assertRaisesRegex(ValueError, "35662"):
+                    stage.client_path(root, str(retail))
+            info.write_text("Version!STRING:0|Active!DEC:1|Product!STRING:0\n8.3.7.35662|1|wow\n")
+            self.assertEqual(stage.client_path(root, str(retail)), root.resolve())
+
+    def test_preserve_twenty_seats_and_explicit_proxy_items(self):
+        roster, seed = stage._roster()
+        self.assertEqual(len({r["account"] for r in roster}), 20)
+        self.assertEqual(len({r["password"] for r in roster}), 20)
+        self.assertEqual(roster[0]["character"], "Justwaitm")
+        self.assertEqual([r["armor_source_seat"] for r in roster if r["armor_source_seat"] == 9],
+                         [9] * 5)
+        self.assertEqual(len([line for line in seed.splitlines() if "@" in line]), 20)
+        for r in roster:
+            self.assertEqual(len(r["password"]), 16)
+
+    def test_private_port_binding_and_distinct_client_homes(self):
+        with TemporaryDirectory() as tmp, patch.object(stage.os, "getuid", create=True, return_value=1000), \
+                patch.object(stage.os, "getgid", create=True, return_value=1000):
+            folder = Path(tmp)
+            (folder / "subnet").write_text("198.18.1.0/28")
+            roster, _ = stage._roster()
+            services = stage._overlay(folder, folder / "client", roster)["services"]
+            self.assertEqual(len(services["worldserver"]["ports"]), 20)
+            for port in services["worldserver"]["ports"]:
+                self.assertTrue(port.startswith("127.0.0.1::"))
+            homes = [v["volumes"][1] for k, v in services.items() if k.startswith("player-")]
+            self.assertEqual(len(set(homes)), 20)
+            displays = {v["environment"]["DISPLAY"] for k,v in services.items() if k.startswith("player-")}
+            self.assertEqual(len(displays), 20)
+            template = stage._overlay(folder, folder / "client", roster, template=True)["services"]
+            self.assertEqual(list(template), ["worldserver"])
+            self.assertNotIn("ports", template["worldserver"])
+
+    def test_resume_does_not_reimport_or_replace_positions(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            roster, _ = stage._roster()
+            project = Mock(folder=folder, compose=[])
+            project.name = "uldir-existing"
+            (folder / "logs").mkdir()
+            (folder / "logs/UldirEvents.log").touch()
+            (folder / "verified").touch()
+            snapshot = "a" * 64
+            (folder / "smoke.lease").write_text(json.dumps({"name": project.name, "phase":"prepared",
+                                                          "opening_snapshot": snapshot}))
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(stage, "_allocation", return_value=(project, False)))
+                stack.enter_context(patch.object(stage, "_out", return_value="127.0.0.1:42000"))
+                identity = stack.enter_context(patch.object(stage, "_identity"))
+                result = stage._deploy_guild(folder, folder, folder, {"roster":roster, "opening_snapshot":snapshot},
+                                             folder, "smoke", True, {})
+            project.import_sql.assert_not_called()
+            self.assertIn("--no-recreate", project.run.call_args.args)
+            self.assertFalse(identity.call_args.args[3])
+            self.assertEqual(result["players"][0]["rpc_url"], "http://127.0.0.1:42000/rpc")
+
+    def test_populated_database_cannot_be_reimported(self):
+        project = stage.Project(Path("."), Path("."), Path("existing"), {})
+        with patch.object(project, "start_db"), patch.object(project, "sql", return_value="215"):
+            with self.assertRaisesRegex(RuntimeError, "refusing to import"):
+                project.import_sql(Path("."))
+
+
+if __name__ == "__main__":
+    unittest.main()

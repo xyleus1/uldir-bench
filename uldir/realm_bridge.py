@@ -42,11 +42,18 @@ class RealmBridge:
         self.guild, self.log = guild, log
         self.players, self.opening_snapshot = players, opening_snapshot
         self.characters = tuple(p.character for p in players)
+        self.state_queries = [STATE] * len(players)
         self.stream = None
         self.cursors = []
         self.used = False
         self.last_transition = None
         self.last_terminal_unix_ms = None
+        self.tick_count = self.tick_ms = self.longest_tick = 0
+
+    def tick_summary(self):
+        if not self.tick_count:
+            return None
+        return {"samples": self.tick_count, "mean_ms": self.tick_ms / self.tick_count, "max_ms": self.longest_tick}
 
     async def prepare(self):
         """Verify the private client identity handshake and the fresh judge log before play."""
@@ -75,18 +82,23 @@ class RealmBridge:
             seq = tail[0]["seq"] if tail else 0
             if type(seq) is not int or seq < 0:
                 raise ValueError("invalid initial player event sequence")
-            return seq
+            return seq, "return me.state()" if identity.get("sdk") == "uldir-bfa-v1" else STATE
 
-        self.cursors = list(await asyncio.gather(*(asyncio.to_thread(connect, p) for p in self.players)))
+        sessions = await asyncio.gather(*(asyncio.to_thread(connect, p) for p in self.players), return_exceptions=True)
+        for session in sessions:
+            if isinstance(session, BaseException):
+                raise session
+        self.cursors = [s[0] for s in sessions]
+        self.state_queries = [s[1] for s in sessions]
 
     def _player(self, seat):
-        if type(seat) is not int or not 0 <= seat < SEATS:
+        if type(seat) is not int or not 0 <= seat < len(self.players):
             raise ValueError("invalid player seat")
         return self.players[seat]
 
     async def observe(self, seat):
         player = self._player(seat)
-        state, recent = await asyncio.gather(asyncio.to_thread(player.lua, STATE),
+        state, recent = await asyncio.gather(asyncio.to_thread(player.lua, self.state_queries[seat]),
                                              asyncio.to_thread(player._call, "events.query", {"last": 24}))
         return {"character": player.character, "state": state["result"], "events": recent}
 
@@ -111,6 +123,11 @@ class RealmBridge:
                 self.stream.seek(position)
                 await asyncio.sleep(0.05)
                 continue
+            if row.startswith(b"ULDIR_TICK "):
+                sample = json.loads(row[len(b"ULDIR_TICK "):])
+                self.tick_ms += sample["elapsed_ms"]
+                self.tick_count += sample["ticks"]
+                self.longest_tick = max(self.longest_tick, sample["max_ms"])
             if row.startswith(MARKER.encode()):
                 line = row.decode().rstrip("\r\n")
                 if line == self.last_transition:
@@ -124,11 +141,18 @@ class RealmBridge:
     def _seat_clip(self, seat, start, end):
         player = self.players[seat]
         seq = self.cursors[seat]
+        # A short page can mean that the graphical client is still flushing its
+        # event log. Wait for a client-observed barrier before deciding the clip is complete.
+        mark = player._call("events.watermark", {"through_ms": end}, timeout=60)
+        if (not isinstance(mark, dict) or type(mark.get("through_ms")) is not int
+                or mark["through_ms"] < end or type(mark.get("last_seq")) is not int or mark["last_seq"] < seq):
+            raise ValueError(f"{self.guild}/{player.character}: invalid end-of-pull event watermark")
         events = []
-        while True:
-            page = player.events(since=seq, limit=PAGE)
-            if not isinstance(page, list) or len(page) > PAGE:
-                raise ValueError("invalid player replay page")
+        while seq < mark["last_seq"]:
+            limit = min(mark["last_seq"] - seq, PAGE)
+            page = player.events(since=seq, limit=limit)
+            if not isinstance(page, list) or not page or len(page) > limit:
+                raise ValueError("incomplete player replay at the acknowledged watermark")
             for event in page:
                 if type(event.get("seq")) is not int or event["seq"] != seq + 1 or type(event.get("t")) is not int:
                     raise ValueError(f"{self.guild}/{player.character}: gap in the player event stream")
@@ -139,13 +163,12 @@ class RealmBridge:
                 if event["t"] >= start and event["type"] in PUBLIC_TYPES:
                     events.append({"elapsed_ms": event["t"] - start, "character": player.character,
                                    "type": event["type"], "data": event.get("data")})
-            if len(page) < PAGE:
-                self.cursors[seat] = seq
-                return events
+        self.cursors[seat] = seq
+        return events
 
     async def wait_pull(self, observe):
         """Notify the controller at the journal boundaries before collecting any footage."""
-        if self.stream is None or len(self.cursors) != SEATS:
+        if self.stream is None or not self.players or len(self.cursors) != len(self.players):
             raise RuntimeError("realm has not passed its entrance checks")
         # Already-committed starts belong to review, setup or replay publication.
         # Gameplay is enabled in this event-loop turn, before the seats wake.
@@ -175,8 +198,13 @@ class RealmBridge:
         self.last_terminal_unix_ms = end["unix_ms"]
         observe(end_line)
         views = await asyncio.gather(*(asyncio.to_thread(self._seat_clip, i, start["unix_ms"], end["unix_ms"])
-                                       for i in range(SEATS)))
+                                       for i in range(len(self.players))), return_exceptions=True)
+        for view in views:
+            if isinstance(view, BaseException):
+                raise view
         events = sorted((event for pov in views for event in pov), key=lambda event: event["elapsed_ms"])
+        if not events:
+            raise ValueError(f"{self.guild}: completed encounter has no player-visible replay events")
         return CompletedPull((start_line, end_line), tuple(events))
 
     def audit(self, cutoff, expected):

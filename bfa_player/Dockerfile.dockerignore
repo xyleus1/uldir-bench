@@ -1,0 +1,7 @@
+**
+!bfa_player/
+!bfa_player/**
+!world/
+!world/player_login.py
+**/__pycache__/
+**/*.pyc

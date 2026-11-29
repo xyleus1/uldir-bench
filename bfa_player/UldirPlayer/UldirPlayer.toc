@@ -1,0 +1,5 @@
+## Interface: 80300
+## Title: Uldir Player
+## Notes: Displays player-visible observations from this character for the local raid worker.
+## Version: 1
+player.lua

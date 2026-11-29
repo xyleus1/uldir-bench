@@ -7,14 +7,15 @@ from time import monotonic
 from uldir.scoreboard import MARKER
 
 
-SDK_REFERENCE = """Player Lua quick reference (LEEROY azsdk).
-return me.position() or return me.health() to inspect your character.
-return group.info() to inspect the visible group roster. return combat.log() reads local combat events.
-return move.to(x, y, z) to walk to a known position.
-return spells.info(id) to inspect an ability. spells.known(id) and spells.cooldown(id) check availability.
-return spells.cast(id, guid) to cast at a selected unit. return objects.use(guid) to use a nearby object.
-return chat.party(message) to address your party, or chat.whisper(name, message) to address a player.
-The operator's BfA SDK reference can replace this common interface and describe raid-specific controls."""
+SDK_REFERENCE = """BfA player Lua quick reference.
+return me.state() reads your player view. return group.info() reads the visible roster.
+return view.plates() lists visible nameplates. return combat.log() reads your recent combat events.
+return move.forward(1) walks for one second. move.backward(seconds) and move.turn(signedSeconds)
+accept up to three seconds per call. A negative turn is left. return target.name("Taloc") selects
+a visible target by name. return move.approach() uses the game's Interact With Target key.
+return spells.info(id) inspects an ability. spells.known(id) and spells.cooldown(id) check availability.
+return spells.cast(id) casts on your current target. Inspect the confirmation or error before retrying.
+return chat.raid(message) addresses your guild in this raid. return me.recover() handles a death prompt."""
 
 
 PLAYER_INSTRUCTIONS = """You play one ordinary character in a twenty-player guild. Clear Mythic Uldir.

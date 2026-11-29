@@ -123,6 +123,8 @@ def race_report(directory):
         "race_id": receipt.get("race_id", directory.name), "scale": scale, "status": status,
         "models": receipt.get("models"), "opening_snapshot": receipt.get("opening_snapshot"),
         "usage": receipt.get("usage"),
+        "realm_ticks": receipt.get("realm_ticks"),
+        "host_samples": "host.jsonl" if (directory / "host.jsonl").is_file() else None,
         "reason": receipt.get("reason") if receipt else "no_terminal_receipt",
         "verified_clear": winner is not None, "winner": winner, "reward": receipt.get("reward"),
         "elapsed_seconds": elapsed, "observed_seconds": horizon if has_log else elapsed,

@@ -1,0 +1,5 @@
+World of Warcraft player controls
+
+You control a single character in a twenty-player raid group. Your current target is shared by actions that operate on a target. Select a hostile unit before using a hostile ability. Friendly spells may require a raid-member target. A spell can fail while out of range, facing away, moving, on cooldown or short of its resource. Your spellbook lists the spells learned by your character. Read the target, spell and combat feedback from the game.
+
+Moving and turning change the character's actual position and facing. An instance portal is crossed by walking through it. The ordinary raid chat channel reaches members of your current raid group. After dying, check the character's death state; a resurrection from a teammate and releasing to a graveyard have different effects. The local game build supplies the Uldir encounter journal and spellbook entries separately.

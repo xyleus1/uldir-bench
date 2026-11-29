@@ -1,0 +1,40 @@
+Uldir player SDK (uldir-bfa-v1)
+
+You control one character. Submit a Lua chunk beginning with return to inspect its result.
+Variables persist while this player process runs. An action works through the current game
+window. Read the returned event, coordinates or changed state before assuming it succeeded.
+
+return me.state()                 Health, power, map, difficulty, target, visible units
+return group.info()               Roster with current and maximum health
+return me.auras("harmful")        Your visible harmful aura IDs and stack counts
+return combat.log()               Up to 50 recent cast, damage, heal and death records
+return view.plates()              Visible nameplates as {name,x%,y%}, from the top left
+return point.look(50,60)          Move the cursor and read the tooltip under it
+return point.click(50,60,"right") Normal left or right click in the game viewport
+
+return move.forward(0.5)          Walk forward for half a second
+return move.backward(0.5)         Walk backward
+return move.turn(-0.2)            Negative seconds rotate left, positive rotate right
+return move.step("right",0.5)     Strafe left or right, or walk forward/backward
+return target.name("name")        Select a currently targetable player or creature
+return target.info()              Read the selected unit's name, GUID and health
+return move.approach()            Press the game's Interact With Target key
+return objects.use()              Interact with your selected target
+return me.recover()               Accept a visible death or resurrection prompt
+
+return spells.book(1)             First page of eight spellbook slots; follow more
+return spells.info(123)           Known status, name, cooldown and range for spell ID
+return spells.cast(123)           Cast known ability on your current target
+return spells.castAt(123,50,60)   Cast a ground-targeted spell at viewport percentages
+return items.bag(0,1)             First page of bag 0 (backpack); bags run from 0 to 4
+return items.use(0,3)             Use or equip the item in backpack slot 3
+return chat.raid("message")       Speak in raid chat
+return chat.party("message")      Speak in party chat
+return chat.whisper("name","message")
+
+Use short scripts. Each script gets nine seconds of ordinary input and observation, up to
+24 SDK calls and 50,000 Lua VM instructions. One movement key press lasts at most three
+seconds. A returned sent=true means the input reached the window. Confirmed spell
+results include the public combat event. Positions may be unavailable inside instances.
+Your spatial observations are nameplate locations and cursor tooltips. No external
+strategy documents or private realm state are available through this SDK.

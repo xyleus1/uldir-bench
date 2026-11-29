@@ -17,8 +17,10 @@ The shared reward is minus the elapsed hours to the first clear. A guild can sav
 
 Use `python -m uldir train --scale test` to train the same players. Prime RL compares two independently completed races per update. Each race writes its forum, action log and result under `outputs/races/<race_id>/`. Run `python -m uldir report outputs/races/<race_id>` to see the winner, total pulls and how the players spent their review time. [Training setup](training/README.md)
 
-## What can run today
+## First deployment
 
-The race controller and its game-server, player and replay interfaces can be exercised with recorded or scripted inputs in the test suite. A live raid requires a BfA-capable player connection and validated opening realms. The bundled LEEROY client speaks Wrath. Method raced on 8.0, the server candidate runs 8.3.7, and the historical loadout has pre-race equipment evidence for 13 of the 20 starting characters. [Opening roster](historical/README.md) · [World staging](world/README.md)
+On the allocated Linux host, the staging command builds HavenCore and the graphical BfA player adapter, provisions the opening roster and publishes a private manifest after the characters log in. Bring a private English WoW 8.3.7 installation, build 35662. Run the disposable Taloc check before opening the two-guild race. It requires an ordinary player to cross the portal, cast during a server-confirmed pull, publish footage another guild can read and reconnect to the same instance. [Host setup and commands](world/README.md)
+
+The target is a reconstruction. Method raced on 8.0. The historical archive covers pre-race equipment for thirteen of the twenty seats. Seven receive declared substitute loadouts. Live entry, the G’huun relay, the full raid and host capacity require qualification on the supplied client and hardware. [Opening records](historical/README.md)
 
 For a quick offline check of memory and forum handoff, run `uv run --frozen python -m uldir practice`. That three-character relay is a software fixture. Both race sizes use the full twenty-character roster.

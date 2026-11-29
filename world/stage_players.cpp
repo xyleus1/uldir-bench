@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
+#include <map>
 #include <stdexcept>
 
 namespace {
@@ -65,6 +66,21 @@ void equip(Player& player, std::istream& input)
 
 void stage(std::istream& input, std::ostream& receipt)
 {
+    std::ofstream journal("/opening/journal.txt");
+    unsigned encounters = 0;
+    for (auto instance : sJournalInstanceStore) {
+        if (instance->MapID != 1861)
+            continue;
+        journal << instance->Name->Str[LOCALE_enUS] << '\n' << instance->Description->Str[LOCALE_enUS] << '\n';
+        for (auto encounter : sJournalEncounterStore) {
+            if (encounter->JournalInstanceID != instance->ID)
+                continue;
+            journal << '\n' << encounter->Name->Str[LOCALE_enUS] << '\n' << encounter->Description->Str[LOCALE_enUS] << '\n';
+            ++encounters;
+        }
+    }
+    require(encounters >= 8 && bool(journal), "missing English Uldir encounter journal");
+    std::ofstream abilities("/opening/abilities.txt");
     auto exit = sObjectMgr->GetAreaTrigger(-112);
     auto entrance = sObjectMgr->GetAreaTrigger(-111);
     require(exit && exit->target_mapId == 1642, "missing Uldir exit to Zandalar");
@@ -95,6 +111,18 @@ void stage(std::istream& input, std::ostream& receipt)
         player->SetPrimarySpecialization(spec);
         player->GiveLevel(120);
         player->LearnSpecializationSpells();
+        for (unsigned tier = 0; tier < MAX_TALENT_TIERS; ++tier) {
+            bool selected = false;
+            for (unsigned column = 0; column < MAX_TALENT_COLUMNS && !selected; ++column) {
+                for (auto talent : sDB2Manager.GetTalentsByPosition(cls, tier, column)) {
+                    int32 cooldown = 0;
+                    if (player->LearnTalent(talent->ID, &cooldown) == TALENT_LEARN_OK) {
+                        selected = true;
+                        break;
+                    }
+                }
+            }
+        }
         if (cls == CLASS_MONK)
             player->LearnSpell(100780, false);
         player->SetRaidDifficultyID(Difficulty(16));
@@ -103,6 +131,15 @@ void stage(std::istream& input, std::ostream& receipt)
             equip(*player, input);
         player->SetFullHealth();
         player->SetAtLoginFlag(AT_LOGIN_FIRST);
+        std::map<uint32, SpellEntry const*> known;
+        for (auto const& pair : player->GetSpellMap())
+            if (!pair.second->disabled && pair.second->active)
+                if (auto spell = sSpellStore.LookupEntry(pair.first))
+                    known.emplace(pair.first, spell);
+        abilities << '\n' << name << '\n';
+        for (auto const& pair : known)
+            abilities << pair.first << "  " << pair.second->Name->Str[LOCALE_enUS] << "  "
+                      << pair.second->Description->Str[LOCALE_enUS] << '\n';
         auto login = LoginDatabase.BeginTransaction();
         auto chars = CharacterDatabase.BeginTransaction();
         player->SaveToDB(login, chars, true);

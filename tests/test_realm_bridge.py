@@ -37,6 +37,9 @@ class RealmBridgeTests(unittest.IsolatedAsyncioTestCase):
                     events = outer.events[name]
                     response["result"] = (events[-params["last"]:] if "last" in params else
                                           [e for e in events if e["seq"] > params["since"]][:params["limit"]])
+                elif method == "events.watermark":
+                    events = outer.events[name]
+                    response["result"] = {"through_ms": params["through_ms"], "last_seq": events[-1]["seq"] if events else 0}
                 elif method == "script.eval":
                     if params["code"] == "bad lua":
                         response["error"] = {"code": -32010, "message": "invalid player script"}

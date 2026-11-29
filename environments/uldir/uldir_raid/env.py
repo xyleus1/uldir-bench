@@ -15,6 +15,7 @@ import verifiers.v1 as vf
 from verifiers.v1.types import Usage
 
 from uldir.forum import RaceArchive
+from uldir.capacity import record_capacity
 from uldir.race import GUILD_COUNTS, SEATS, run_race
 from .harness import samples_fit_context
 from .players import GuildPlayers, PLAYER_INSTRUCTIONS, SDK_REFERENCE
@@ -87,7 +88,8 @@ class RaidEnv(vf.Env[RaidConfig]):
                         stream.write(json.dumps({"absolute_monotonic": monotonic(), **record},
                                                 ensure_ascii=False, allow_nan=False) + "\n")
 
-                    await self._run_players(task, agents, bridges, archive, docs, log, out, run_id)
+                    async with record_capacity(out / "host.jsonl"):
+                        await self._run_players(task, agents, bridges, archive, docs, log, out, run_id)
         except BaseException as exc:
             receipt = out / "result.json"
             partial = json.loads(receipt.read_text(encoding="utf-8")) if receipt.exists() else {
@@ -178,6 +180,8 @@ class RaidEnv(vf.Env[RaidConfig]):
             result.update(race_id=run_id, scale=self.config.scale, scenario="mythic-uldir", usage=race_usage(calls),
                           guild_count=len(bridges), seats_per_guild=SEATS,
                           opening_snapshot=next(iter(bridges.values())).opening_snapshot,
+                          realm_ticks={guild: bridge.tick_summary() for guild, bridge in bridges.items()
+                                       if hasattr(bridge, "tick_summary")},
                           references={name: hashlib.sha256(content.encode()).hexdigest()
                                       for name, content in docs.items()},
                           models=sorted({call.model for call in calls if call.model} or
