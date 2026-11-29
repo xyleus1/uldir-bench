@@ -70,11 +70,17 @@ class Display:
                             break
                 if frame is not None:
                     yield frame
-                time.sleep(.025)
+                time.sleep(0.025)
 
     def run(self, *args):
-        subprocess.run(["xdotool", *args], env=self.env, check=True, timeout=4,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            ["xdotool", *args],
+            env=self.env,
+            check=True,
+            timeout=4,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
     def command(self, line):
         if len(line.encode("utf-8")) > 245 or any(ord(c) < 32 for c in line):
@@ -91,12 +97,12 @@ class Display:
             self.run("keyup", key)
 
     def point(self, x, y, viewport, button=None):
-        width,height = viewport
+        width, height = viewport
         if not (0 < width <= 1024 and 0 < height <= 768):
             raise ValueError("game viewport is outside the private display")
         # The addon header locates the viewport even in a decorated window.
-        px=max(0,self.origin[0]-1)+round(x*(width-1)/100)
-        py=max(0,self.origin[1]-1)+round(y*(height-1)/100)
-        self.run("mousemove",str(px),str(py))
+        px = max(0, self.origin[0] - 1) + round(x * (width - 1) / 100)
+        py = max(0, self.origin[1] - 1) + round(y * (height - 1) / 100)
+        self.run("mousemove", str(px), str(py))
         if button is not None:
-            self.run("click",str(button))
+            self.run("click", str(button))

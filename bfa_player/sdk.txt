@@ -26,6 +26,8 @@ return spells.book(1)             First page of eight spellbook slots; follow mo
 return spells.info(123)           Known status, name, cooldown and range for spell ID
 return spells.cast(123)           Cast known ability on your current target
 return spells.castAt(123,50,60)   Cast a ground-targeted spell at viewport percentages
+return extra.info()               Inspect the extra-action button when it is visible
+return extra.use(50,60)           Press it and aim at a point; omit coordinates for instant actions
 return items.bag(0,1)             First page of bag 0 (backpack); bags run from 0 to 4
 return items.use(0,3)             Use or equip the item in backpack slot 3
 return chat.raid("message")       Speak in raid chat

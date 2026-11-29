@@ -22,7 +22,7 @@ index b155b9d..bf5ed0c 100644
              buff = NOT_STARTED;
  
 diff --git a/src/server/scripts/Zandalar/Uldir/boss_ghuun.cpp b/src/server/scripts/Zandalar/Uldir/boss_ghuun.cpp
-index e567a25..10b0f3c 100644
+index e567a25..0476398 100644
 --- a/src/server/scripts/Zandalar/Uldir/boss_ghuun.cpp
 +++ b/src/server/scripts/Zandalar/Uldir/boss_ghuun.cpp
 @@ -14,9 +14,15 @@
@@ -49,7 +49,7 @@ index e567a25..10b0f3c 100644
  
  enum Spells
  {
-@@ -131,7 +138,10 @@ enum Actions
+@@ -131,7 +138,12 @@ enum Actions
  {
      ACTION_POWER_MATRIX,
      ACTION_INIT_REORIGINATION_BLAST,
@@ -57,11 +57,103 @@ index e567a25..10b0f3c 100644
 +    ACTION_INIT_PHASE_TWO,
 +    ACTION_MATRIX_RESET,
 +    ACTION_MATRIX_LEFT,
-+    ACTION_MATRIX_RIGHT
++    ACTION_MATRIX_RIGHT,
++    ACTION_MOBILE_WIPED,
++    ACTION_MOBILE_DIED
  };
  
  enum Misc
-@@ -180,7 +190,11 @@ private:
+@@ -142,13 +154,67 @@ enum Misc
+ 
+ const Position middle_pos = { 503.035f, -255.701f, 459.482f, 6.26f };
+ 
++static void RefreshGhuunMatrices(Creature* body)
++{
++    for (Player* player : body->SelectNearestPlayers(250.0f))
++        if (player->HasAura(SPELL_POWER_MATRIX))
++            return;
++    for (Creature* stand : body->FindNearestCreatures(NPC_POWER_MATRIX, 250.0f))
++    {
++        stand->CastSpell(stand, SPELL_POWER_MATRIX_COSMETICS);
++        stand->AddNpcFlag(UNIT_NPC_FLAG_SPELLCLICK);
++    }
++}
++
++// The database orb stands and the six opening adds have two-hour spawn timers.
++// Restore those spawns for the next pull; summoned adds never get a replacement.
++static void ResetGhuunRoom(Creature* anchor)
++{
++    Map* map = anchor->GetMap();
++    RespawnVector pending;
++    map->GetRespawnInfo(pending, SPAWN_TYPEMASK_CREATURE);
++    for (RespawnInfo* info : pending)
++        if (info->entry == NPC_DARK_YOUNG || info->entry == NPC_CYCLOPEAN_TERROR || info->entry == NPC_REORIGINATION_DRIVE)
++            map->RemoveRespawnTime(info, true);
++
++    for (uint32 entry : {NPC_DARK_YOUNG, NPC_CYCLOPEAN_TERROR, NPC_BLIGHTSPREADER_TENDRIL,
++                         NPC_GIBBERING_HORROR, NPC_SPAWN_OF_GHUUN, NPC_MATRIX_SURGE, NPC_BURSTING_BOIL})
++        for (Creature* add : anchor->FindNearestCreatures(entry, 250.0f))
++        {
++            if (add->GetSpawnId())
++                add->DespawnOrUnsummon(0, Seconds(5));
++            else
++                add->DespawnOrUnsummon();
++        }
++    for (Creature* stand : anchor->FindNearestCreatures(NPC_POWER_MATRIX, 250.0f))
++    {
++        stand->RemoveAura(SPELL_POWER_MATRIX_COSMETICS);
++        stand->RemoveNpcFlag(UNIT_NPC_FLAG_SPELLCLICK);
++    }
++    if (Creature* drive = anchor->FindNearestCreature(NPC_REORIGINATION_DRIVE, 250.0f, true))
++    {
++        drive->AI()->DoAction(ACTION_MATRIX_RESET);
++        drive->SetVisible(true);
++        anchor->GetInstanceScript()->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, drive);
++    }
++    for (uint32 aura : {SPELL_POWER_MATRIX, SPELL_POWER_MATRIX_ROOT, SPELL_POWER_MATRIX_DECREASE_SPEED})
++        anchor->GetInstanceScript()->DoRemoveAurasDueToSpellOnPlayers(aura);
++}
++
+ //132998
+ struct boss_ghuun : public BossAI
+ {
+     boss_ghuun(Creature* creature) : BossAI(creature, DATA_GHUUN) { }
+ 
+ private:
+-    uint8 phase;
++    uint8 phase = 0;
++
++    void JustSummoned(Creature* summon) override
++    {
++        // The moving body joins combat after its faction and phase have been set.
++        if (summon->GetEntry() != NPC_GHUUN_NON_STATIC)
++            BossAI::JustSummoned(summon);
++    }
+ 
+     void Reset() override
+     {
+@@ -160,7 +226,10 @@ private:
+         me->SetPower(POWER_ENERGY, 0);
+         me->SetMaxPower(POWER_ENERGY, 100);
+         me->AddAura(AURA_OVERRIDE_POWER_COLOR_ORANGE);
+-        me->SetVisible(true);
++        bool finished = instance && instance->GetBossState(DATA_GHUUN) == DONE;
++        phase = finished ? 3 : 0;
++        me->SetVisible(!finished);
++        me->SetReactState(finished ? REACT_PASSIVE : REACT_AGGRESSIVE);
+         SetCombatMovement(false);
+     }
+ 
+@@ -171,6 +240,8 @@ private:
+ 
+     void JustEngagedWith(Unit* /*who*/) override
+     {
++        if (phase != 0)
++            return;
+         this->phase = 1;
+         _JustEngagedWith();
+         events.ScheduleEvent(EVENT_POWER_MATRIX, 4s);
+@@ -180,7 +251,11 @@ private:
              events.ScheduleEvent(EVENT_BLIGHTSPREADER_TENDRIL, 28s);
          DoCastSelf(SPELL_PERIODIC_ENERGY_GAIN);
          if (Creature* reoriginationDrive = me->FindNearestCreature(NPC_REORIGINATION_DRIVE, 150.0f, true))
@@ -73,8 +165,126 @@ index e567a25..10b0f3c 100644
          if (Creature* darkYoung = me->FindNearestCreature(NPC_DARK_YOUNG, 150.0f, true))
          {            
              if (darkYoung->isDead())  
-@@ -364,10 +378,8 @@ private:
-         CleanEncounter(instance, me);
+@@ -189,7 +264,7 @@ private:
+             darkYoung->AI()->DoZoneInCombat(nullptr);
+         }
+         std::list<Creature*> cyc_li;
+-        me->GetCreatureListWithEntryInGrid(cyc_li, 100.0f);
++        me->GetCreatureListWithEntryInGrid(cyc_li, NPC_CYCLOPEAN_TERROR, 150.0f);
+         for (auto& cyclopeans : cyc_li)
+         {
+             if (cyclopeans->isDead())
+@@ -201,20 +276,6 @@ private:
+         me->SetInCombatWithZone();
+     }
+ 
+-    void CleanEncounter(InstanceScript* instance, Creature* /*ghuun*/)
+-    {
+-        me->DespawnCreaturesInArea(NPC_POWER_MATRIX, 125.0f);
+-        me->DespawnCreaturesInArea(NPC_DARK_YOUNG, 125.0f);
+-        me->DespawnCreaturesInArea(NPC_CYCLOPEAN_TERROR, 125.0f);
+-        if (Creature* reoriginationDrive = me->FindNearestCreature(NPC_REORIGINATION_DRIVE, 150.0f, true))
+-            instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, reoriginationDrive);
+-        me->DespawnCreaturesInArea(NPC_BLIGHTSPREADER_TENDRIL, 125.0f);
+-        me->DespawnCreaturesInArea(NPC_GIBBERING_HORROR, 125.0f);
+-        me->DespawnCreaturesInArea(NPC_SPAWN_OF_GHUUN, 125.0f);
+-        me->DespawnCreaturesInArea(NPC_MATRIX_SURGE, 125.0f);
+-        me->DespawnCreaturesInArea(NPC_BURSTING_BOIL, 125.0f);
+-    }
+-
+     void SummonedCreatureDies(Creature* summon, Unit* /*killer*/)  override
+     {
+         if (IsMythic())
+@@ -263,19 +324,7 @@ private:
+         }
+         case EVENT_POWER_MATRIX:
+         {
+-            bool taked = false;
+-            for (auto players : me->SelectNearestPlayers(200))
+-            {
+-                if (players->HasAura(SPELL_POWER_MATRIX))
+-                    taked = true;
+-            }
+-            if (!taked)
+-            for (auto idx : me->FindNearestCreatures(NPC_POWER_MATRIX, 500.0f))
+-            {
+-                //idx->Talk(0, ChatMsg::CHAT_MSG_RAID_BOSS_EMOTE, 1, idx->FindNearestCreature(NPC_GHUUN, 500.0f));
+-                idx->CastSpell(idx, SPELL_POWER_MATRIX_COSMETICS);
+-                idx->AddNpcFlag(UNIT_NPC_FLAG_SPELLCLICK);
+-            }
++            RefreshGhuunMatrices(me);
+             events.Repeat(25s);
+             break;
+         }
+@@ -337,37 +386,64 @@ private:
+         {
+         case ACTION_INIT_PHASE_TWO:
+         {
++            if (phase != 1 || instance->GetBossState(DATA_GHUUN) != IN_PROGRESS)
++                return;
++            Creature* body = me->FindNearestCreature(NPC_GHUUN_NON_STATIC, 200.0f, true);
++            if (!body)
++                body = me->SummonCreature(NPC_GHUUN_NON_STATIC, middle_pos, TEMPSUMMON_CORPSE_TIMED_DESPAWN, 300000);
++            if (!body)
++            {
++                TC_LOG_ERROR("scripts", "G'huun could not create the moving body; resetting the encounter.");
++                EnterEvadeMode(EVADE_REASON_OTHER);
++                return;
++            }
++            phase = 2;
+             events.Reset();
+             Talk(SAY_EMERGE);
+             Talk(SAY_EMERGE_WHISPER);
+             me->SetReactState(REACT_PASSIVE);
+-            me->DespawnOrUnsummon();
+-            if (instance)
+-                instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+-            if (Creature* ghuunNonStatic = me->FindNearestCreature(NPC_GHUUN_NON_STATIC, 150.0f, true))
++            me->SetVisible(false);
++            me->SetCombatPulseDelay(0);
++            me->CombatStop(true);
++            instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
++            body->SetFaction(16);
++            body->SetReactState(REACT_AGGRESSIVE);
++            body->SetVisible(true);
++            body->SetWalk(true);
++            body->AI()->DoZoneInCombat();
++            break;
++        }
++        case ACTION_MOBILE_WIPED:
++            if (phase == 2)
+             {
+-                ghuunNonStatic->SetFaction(16);
+-                ghuunNonStatic->SetVisible(true);
+-                ghuunNonStatic->SetWalk(true);
+-                ghuunNonStatic->SetInCombatWithZone();
++                phase = 1;
++                EnterEvadeMode(EVADE_REASON_OTHER);
++            }
++            break;
++        case ACTION_MOBILE_DIED:
++            if (phase == 2)
++            {
++                phase = 3;
++                summons.DespawnAll();
++                _JustReachedHome();
+             }
+             break;
+-        }
+         }
+     }
+ 
+     void EnterEvadeMode(EvadeReason /*why*/) override
+     {
++        if (phase != 1)
++            return;  // Only the active body can terminate this pull.
++        phase = 0;
+         _JustReachedHome();
+         me->NearTeleportTo(me->GetHomePosition());
+-        _DespawnAtEvade();
+-        CleanEncounter(instance, me);
++        ResetGhuunRoom(me);
++        _DespawnAtEvade(Seconds(5));
      }
  
 -    void JustDied(Unit* /*killer*/) override
@@ -86,7 +296,7 @@ index e567a25..10b0f3c 100644
  };
  
  //134107
-@@ -380,8 +392,9 @@ struct npc_power_matrix : ScriptedAI
+@@ -380,8 +456,9 @@ struct npc_power_matrix : ScriptedAI
          me->RemoveNpcFlag(UNIT_NPC_FLAG_SPELLCLICK);
          clicker->CastSpell(clicker, SPELL_POWER_MATRIX_COLLECT);
          me->RemoveAura(SPELL_POWER_MATRIX_COSMETICS);       
@@ -98,7 +308,7 @@ index e567a25..10b0f3c 100644
  
          if (IsMythic())
              me->SummonCreature(NPC_MATRIX_SURGE, me->GetPosition(), TEMPSUMMON_MANUAL_DESPAWN);
-@@ -587,9 +600,11 @@ class spell_power_matrix_cast : public SpellScript
+@@ -587,9 +664,11 @@ class spell_power_matrix_cast : public SpellScript
                  }
              else
              {
@@ -113,7 +323,7 @@ index e567a25..10b0f3c 100644
              }
          }
      }
-@@ -692,11 +707,32 @@ struct npc_reorigination_drive : public ScriptedAI
+@@ -692,11 +771,34 @@ struct npc_reorigination_drive : public ScriptedAI
  
  private: 
      bool reorigination_blast;
@@ -124,6 +334,8 @@ index e567a25..10b0f3c 100644
 +        if (action == ACTION_MATRIX_RESET)
 +        {
 +            relay = {};
++            ClearDelayedOperations();
++            reorigination_blast = false;
 +            me->SetPower(POWER_ENERGY, 0);
 +            return;
 +        }
@@ -146,7 +358,7 @@ index e567a25..10b0f3c 100644
          me->SetPowerType(POWER_ENERGY);
          me->SetPower(POWER_ENERGY, 0);
          me->SetMaxPower(POWER_ENERGY, 100);
-@@ -823,7 +859,7 @@ enum GhuunNonStatic
+@@ -823,7 +925,7 @@ enum GhuunNonStatic
  //163405 non-static ghuun
  struct boss_ghuun_non_static : public BossAI
  {
@@ -155,7 +367,121 @@ index e567a25..10b0f3c 100644
      { 
          me->SetVisible(false);
          me->SetFaction(35);
-@@ -1172,8 +1208,35 @@ private:
+@@ -831,16 +933,36 @@ struct boss_ghuun_non_static : public BossAI
+ 
+ private:
+     uint8 waveOfCorruption;
+-    uint8 phase;
++    uint8 phase = 0;
++
++    Creature* FixedBody() const
++    {
++        if (TempSummon* summon = me->ToTempSummon())
++            if (Creature* anchor = summon->GetSummonerCreatureBase())
++                if (anchor->GetEntry() == NPC_GHUUN)
++                    return anchor;
++        return me->FindNearestCreature(NPC_GHUUN, 250.0f, true);
++    }
+ 
+     void Reset() override
+     {
+-        BossAI::Reset();
++        // Summoning the phase-two body calls Reset during phase one. BossAI::_Reset
++        // would terminate the active pull by setting its sole encounter to NOT_STARTED.
++        phase = 0;
++        events.Reset();
++        controls.Reset();
++        ClearDelayedOperations();
++        me->SetVisible(false);
++        me->SetFaction(35);
+     }
+ 
+     void JustEngagedWith(Unit* /*who*/) override
+     {
+-        _JustEngagedWith();
++        if (phase || !instance || instance->GetBossState(DATA_GHUUN) != IN_PROGRESS)
++            return;
++        phase = 2;
++        _JustEngagedWith(false);
++        instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
+         me->AddAura(SPELL_CORRUPTING_BITE_DUMMY);
+         me->SetPowerType(POWER_ENERGY);
+         me->SetPower(POWER_ENERGY, 0);
+@@ -850,24 +972,25 @@ private:
+         events.ScheduleEvent(EVENT_EXPLOSIVE_CORRUPTION, 5s);
+         events.ScheduleEvent(EVENT_CORRUPTING_BITE, 1500ms);
+         events.ScheduleEvent(EVENT_WAVE_OF_CORRUPTION, 20s);
++        events.ScheduleEvent(EVENT_POWER_MATRIX, 25s);
+         if (IsMythic())
+             events.ScheduleEvent(EVENT_BURSTING_BOIL, 22s, 25s);
+         this->waveOfCorruption = 0;
+-        this->phase = 2;
+     }
+ 
+     void EnterEvadeMode(EvadeReason /*why*/) override
+     {
++        if (!phase)
++            return;
++        phase = 0;
++        ClearDelayedOperations();
+         _JustReachedHome();
+-        me->NearTeleportTo(me->GetHomePosition());
++        if (Creature* anchor = FixedBody())
++            anchor->AI()->DoAction(ACTION_MOBILE_WIPED);
++        else
++            instance->SetBossState(DATA_GHUUN, FAIL);
+         me->SetFaction(35);
+-        _DespawnAtEvade();
+-        CleanEncounter(instance, me);
+-        if (Creature* reoriginationDrive = me->FindNearestCreature(NPC_REORIGINATION_DRIVE, 150.0f, true))
+-        {
+-            instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, reoriginationDrive);
+-            reoriginationDrive->SetPower(POWER_ENERGY, 0);
+-        }
++        me->DespawnOrUnsummon(0, Seconds(5));
+     }
+ 
+     void CleanEncounter(InstanceScript* instance, Creature* /*ghuun*/)
+@@ -891,7 +1014,10 @@ private:
+             this->phase = 3;
+             events.Reset();
+             if (Creature* reoriginationDrive = me->FindNearestCreature(NPC_REORIGINATION_DRIVE, 150.0f, true))
+-                me->Kill(reoriginationDrive);
++            {
++                reoriginationDrive->AI()->DoAction(ACTION_MATRIX_RESET);
++                reoriginationDrive->SetVisible(false);
++            }
+             me->AddAura(SPELL_CORPULENT_MASS);
+             AddTimedDelayedOperation(19000, [this]() -> void
+             {
+@@ -931,6 +1057,13 @@ private:
+         }
+         switch (eventId)
+         {
++        case EVENT_POWER_MATRIX:
++            if (phase == 2)
++            {
++                RefreshGhuunMatrices(me);
++                events.Repeat(25s);
++            }
++            break;
+         case EVENT_EXPLOSIVE_CORRUPTION:
+         {
+             DoCast(SPELL_EXPLOSIVE_CORRUPTION_TARGET_SELECTOR);
+@@ -1008,7 +1141,12 @@ private:
+ 
+     void JustDied(Unit* /*killer*/) override
+     {
++        if (!phase || !instance || instance->GetBossState(DATA_GHUUN) != IN_PROGRESS)
++            return;
++        phase = 0;
+         _JustDied();
++        if (Creature* anchor = FixedBody())
++            anchor->AI()->DoAction(ACTION_MOBILE_DIED);
+         instance->SendBossKillCredit(2122);
+         Talk(SAY_DEATH);
+         Talk(SAY_DEATH_WHISPER);
+@@ -1172,8 +1310,37 @@ private:
      }
  };
  
@@ -175,6 +501,8 @@ index e567a25..10b0f3c 100644
 +            return true;
 +        if (Creature* drive = go->FindNearestCreature(NPC_REORIGINATION_DRIVE, 150.0f, true))
 +        {
++            if (!drive->IsVisible())
++                return true;
 +            player->RemoveAurasDueToSpell(SPELL_POWER_MATRIX);
 +            drive->AI()->DoAction(Side);
 +        }

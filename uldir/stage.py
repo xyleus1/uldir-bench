@@ -68,9 +68,9 @@ def _digest(path):
 
 
 def _recipe():
-    paths = ["world/stage_players.cpp", "world/prepare.sh", "world/staging.patch",
+    paths = ["world/stage_players.cpp", "world/prepare.sh", "world/staging.patch", "world/extract.sh",
              "world/havencore.patch", "world/database.py", "world/sockets.sql", "world/compose.yml",
-             "historical/opening.jsonl", "uldir/stage.py"]
+             "world/preflight.py", "historical/opening.jsonl", "uldir/stage.py"]
     return hashlib.sha256("".join(_digest(REPO / path) for path in paths).encode()).hexdigest()
 
 
@@ -426,16 +426,21 @@ def _identity(players, guild, snapshot, fresh, timeout):
         while time.monotonic() < deadline:
             try:
                 seen = api._call("race.identity", {}, timeout=5)
-                if isinstance(seen, dict) and all(type(seen.get(k)) is type(v) and seen[k] == v
-                                                 for k, v in expected.items()):
-                    return
+                if (isinstance(seen, dict) and all(type(seen.get(k)) is type(v) and seen[k] == v
+                                                   for k, v in expected.items())
+                        and isinstance(seen.get("guid"), str) and seen["guid"]
+                        and isinstance(seen.get("session_id"), str) and seen["session_id"]):
+                    return {k: seen[k] for k in ("character", "guid", "map", "difficulty", "session_id")}
                 last = "live identity or location differs from staged character"
             except (RPCError, URLError, ConnectionError, TimeoutError, OSError) as error:
                 last = type(error).__name__
             time.sleep(2)
         raise TimeoutError(f"{guild}/{api.character}: {last}; inspect its seat and worldserver logs")
     with ThreadPoolExecutor(max_workers=len(players)) as pool:
-        list(pool.map(check, players))
+        receipts = list(pool.map(check, players))
+    if len({row["guid"] for row in receipts}) != len(players):
+        raise RuntimeError(f"{guild} has duplicate live character GUIDs")
+    return receipts
 
 
 def _deploy_guild(root, core, client, fixture, group_dir, guild, smoke, env):
@@ -468,12 +473,13 @@ def _deploy_guild(root, core, client, fixture, group_dir, guild, smoke, env):
             raise RuntimeError("player RPC must bind a private loopback port")
         players.append({"character": row["character"], "rpc_url": f"http://127.0.0.1:{port}/rpc"})
     verified = folder / "verified"
-    _identity(players, guild, fixture["opening_snapshot"], not verified.exists(),
-              int(os.environ.get("ULDIR_LOGIN_TIMEOUT", "900")))
+    observations = _identity(players, guild, fixture["opening_snapshot"], not verified.exists(),
+                             int(os.environ.get("ULDIR_LOGIN_TIMEOUT", "900")))
     log = folder / "logs/UldirEvents.log"
     if not log.is_file():
         raise RuntimeError(f"worldserver did not open encounter journal {log}")
-    _write(verified, fixture["opening_snapshot"])
+    if not verified.exists():
+        _json(verified, {"opening_snapshot": fixture["opening_snapshot"], "players": observations})
     return {"project": project.name, "realm_log": str(log), "players": players}
 
 
@@ -580,7 +586,8 @@ def stage(scale, *, dry_run=False, smoke_only=False):
             from uldir.inference import ensure_inference
             result["inference"] = ensure_inference(root)
             # The host builds a single immutable agent-kernel image shared by all Prime sessions.
-            _run(["docker", "build", "-t", "uldir-seat:local", REPO / "runtime"])
+            _run(["docker", "build", "--build-arg", "PRIME_AGENT_VERSION="+(REPO/"prime-agent.version").read_text().strip(),
+                  "-t", "uldir-seat:local", REPO / "runtime"])
             fleet = {}
             for i in range(count):
                 guild = f"guild-{i}"

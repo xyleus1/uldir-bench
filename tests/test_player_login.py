@@ -17,7 +17,7 @@ class PlayerLoginTests(unittest.TestCase):
         self.assertEqual(locate(rows(["Enter World"]), "Enter World"), (35, 6))
 
     def test_secret_enters_only_the_identified_login_form(self):
-        frames = [rows(["Password"]), rows(["Account Name", "Password"]), rows(["Justwaitm", "Enter World"])]
+        frames = [rows(["Password"]), rows(["E-mail", "Password"]), rows(["Justwaitm", "Enter World"])]
         with (patch("world.player_login.screen", side_effect=frames), patch("world.player_login.time.sleep"),
               patch("world.player_login.input_command") as send):
             login(dict(account="a@example.test", password="hidden", character="Justwaitm"))

@@ -27,6 +27,24 @@ class WorldSourceTests(unittest.TestCase):
             subprocess.run(["git", "-c", "core.autocrlf=false", "apply", ROOT / "world/havencore.patch"],
                            check=True, cwd=tree)
             self.assertIn("ULDIR_EVENT", (tree / ENCOUNTERS / "instance_uldir.cpp").read_text())
+            source = (tree / ENCOUNTERS / "boss_ghuun.cpp").read_text()
+            fixed = source.split("struct boss_ghuun : public BossAI", 1)[1].split("struct npc_power_matrix", 1)[0]
+            mobile = source.split("struct boss_ghuun_non_static : public BossAI", 1)[1].split("struct npc_matrix_surge", 1)[0]
+            # The release supplies only the fixed spawn. Loading the second AI must
+            # preserve the active encounter until a wipe or an actual phase-two kill.
+            transition = fixed.split("case ACTION_INIT_PHASE_TWO:", 1)[1].split("case ACTION_MOBILE_WIPED:", 1)[0]
+            self.assertIn("SummonCreature(NPC_GHUUN_NON_STATIC", transition)
+            self.assertNotIn("DespawnOrUnsummon", transition)
+            reset = mobile.split("void Reset() override", 1)[1].split("void JustEngagedWith", 1)[0]
+            self.assertNotIn("BossAI::Reset()", reset)
+            self.assertNotIn("SetBossState", reset)
+            evade = fixed.split("void EnterEvadeMode", 1)[1].split("void JustDied", 1)[0]
+            self.assertIn("ResetGhuunRoom(me);", evade)
+            self.assertIn("_DespawnAtEvade(Seconds(5));", evade)
+            self.assertIn("DoAction(ACTION_MOBILE_WIPED)", mobile)
+            self.assertNotIn("_JustDied();", fixed)
+            self.assertEqual(mobile.count("_JustDied();"), 1)
+            self.assertIn("DoAction(ACTION_MOBILE_DIED)", mobile.split("void JustDied", 1)[1])
             if compiler := shutil.which("c++"):
                 binary = tree / "check_relay"
                 subprocess.run([compiler, "-std=c++17", "-I", tree / ENCOUNTERS,

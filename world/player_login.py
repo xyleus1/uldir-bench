@@ -86,7 +86,7 @@ def login(credentials, timeout=180):
         elif not submitted and locate(rows, "Password"):
             # Fresh seat prefixes use the enUS login form with username first.
             # WoW initially focuses the account box; Tab selects the password box.
-            account_box = next((m for label in ("Account Name", "Email or Phone", "Email Address")
+            account_box = next((m for label in ("E-mail", "Account Name", "Email or Phone", "Email Address")
                                 if (m := locate(rows, label))), None)
             if account_box:
                 x, y = account_box

@@ -21,112 +21,151 @@ from wow import Player, RPCError
 ROOT = Path(__file__).resolve().parents[1]
 HAS_LUA = bool(importlib.util.find_spec("lupa"))
 HAS_PIL = bool(importlib.util.find_spec("PIL"))
-STATE = dict(name="Justwaitm", guid="Player-1-00000001", build=35662, map=1642, difficulty=16,
-             position={"x":12, "y":13}, viewport=[1024,768], calibrated=True, alive=True, health=123)
+STATE = dict(
+    name="Justwaitm",
+    guid="Player-1-00000001",
+    build=35662,
+    map=1642,
+    difficulty=16,
+    position={"x": 12, "y": 13},
+    viewport=[1024, 768],
+    calibrated=True,
+    alive=True,
+    health=123,
+)
 
 
 class Screen:
     """A responding window for transport tests. Live acceptance uses the real game window."""
+
     def __init__(self, obs):
         self.obs = obs
 
     def command(self, text):
-        _,nonce,op,*args=text.split()
-        self.last_op=op
-        stamp=time.time_ns()//1_000_000
-        self.obs.accept([self.obs.session,self.obs.ordinal+1,[[stamp,"_reply",{
-            "id":nonce, "value":{"calibrated": True} if op=="barrier" else STATE}]]])
+        _, nonce, op, *args = text.split()
+        self.last_op = op
+        stamp = time.time_ns() // 1_000_000
+        self.obs.accept(
+            [
+                self.obs.session,
+                self.obs.ordinal + 1,
+                [
+                    [
+                        stamp,
+                        "_reply",
+                        {"id": nonce, "value": {"calibrated": True} if op == "barrier" else STATE},
+                    ]
+                ],
+            ]
+        )
 
 
 class PlayerTests(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.obs=Observations(Path(self.tmp.name)/"events.sqlite")
+        self.obs = Observations(Path(self.tmp.name) / "events.sqlite")
         self.addCleanup(self.obs.db.close)
-        self.frame=["one",1,[[110,"_state",STATE],[111,"spell_cast",{"source_guid":STATE["guid"],"spell_id":123}]]]
+        self.frame = [
+            "one",
+            1,
+            [
+                [110, "_state", STATE],
+                [111, "spell_cast", {"source_guid": STATE["guid"], "spell_id": 123}],
+            ],
+        ]
         self.obs.accept(self.frame)
-        self.display=Screen(self.obs)
-        self.sdk=PlayerSDK(self.display,self.obs)
+        self.display = Screen(self.obs)
+        self.sdk = PlayerSDK(self.display, self.obs)
 
     def test_frames_and_reconnect(self):
         self.obs.accept(self.frame)
-        self.assertEqual(self.obs.query(0,2,None)[0]["seq"],1)
-        with self.assertRaisesRegex(Unavailable,"missing"):
-            self.obs.accept(["one",5,[[112,"damage",{}]]])
-        with self.assertRaisesRegex(Unavailable,"unexpected"):
-            self.obs.accept(["two",1,[[112,"damage",{}]]])
-        self.obs.reconnecting=True
-        self.obs.accept(["two",1,[[112,"damage",{}],[114,"_state",STATE]]])
-        self.assertEqual(self.obs.query(0,50,1),[dict(seq=2,t=112,type="damage",data={})])
+        self.assertEqual(self.obs.query(0, 2, None)[0]["seq"], 1)
+        with self.assertRaisesRegex(Unavailable, "missing"):
+            self.obs.accept(["one", 5, [[112, "damage", {}]]])
+        with self.assertRaisesRegex(Unavailable, "unexpected"):
+            self.obs.accept(["two", 1, [[112, "damage", {}]]])
+        self.obs.reconnecting = True
+        self.obs.accept(["two", 1, [[112, "damage", {}], [114, "_state", STATE]]])
+        self.assertEqual(self.obs.query(0, 50, 1), [dict(seq=2, t=112, type="damage", data={})])
 
     def test_rpc(self):
-        conf=dict(character=STATE["name"], guild="guild-a", opening_snapshot="a"*64, account_security=0,
-                  entrance={"x":12,"y":13,"radius":2})
+        conf = dict(
+            character=STATE["name"],
+            guild="guild-a",
+            opening_snapshot="a" * 64,
+            account_security=0,
+            entrance={"x": 12, "y": 13, "radius": 2},
+        )
+
         def reconnect(previous):
-            self.assertEqual(previous,"one")
-            self.obs.reconnecting=True
-            self.obs.accept(["two",1,[[200,"_state",dict(STATE,map=1861)]]])
-        with server(("127.0.0.1",0),Seat(conf,self.sdk,reconnect)) as service:
-            thread=threading.Thread(target=service.serve_forever,daemon=True)
+            self.assertEqual(previous, "one")
+            self.obs.reconnecting = True
+            self.obs.accept(["two", 1, [[self.obs.last_ms + 1000, "_state", dict(STATE, map=1861)]]])
+
+        with server(("127.0.0.1", 0), Seat(conf, self.sdk, reconnect)) as service:
+            thread = threading.Thread(target=service.serve_forever, daemon=True)
             thread.start()
             try:
-                url=f"http://127.0.0.1:{service.server_port}/rpc"
-                player=Player(STATE["name"],url)
-                identity=player._call("race.identity",{})
+                url = f"http://127.0.0.1:{service.server_port}/rpc"
+                player = Player(STATE["name"], url)
+                identity = player._call("race.identity", {})
                 self.assertTrue(identity["at_entrance"])
-                self.assertEqual(identity["sdk"],"uldir-bfa-v1")
-                self.assertEqual(player.events(types=("spell_cast",))[0]["data"]["spell_id"],123)
-                mark=player._call("events.watermark",{"through_ms":111})
-                self.assertEqual(mark["last_seq"],1)
-                self.assertGreaterEqual(mark["through_ms"],111)
-                self.assertEqual(self.display.last_op,"barrier")
+                self.assertEqual(identity["sdk"], "uldir-bfa-v1")
+                self.assertEqual(player.events(types=("spell_cast",))[0]["data"]["spell_id"], 123)
+                mark = player._call("events.watermark", {"through_ms": 111})
+                self.assertEqual(mark["last_seq"], 1)
+                self.assertGreaterEqual(mark["through_ms"], 111)
+                self.assertEqual(self.display.last_op, "barrier")
                 with self.assertRaises(RPCError):
-                    Player("Other",url)._call("race.identity",{})
-                self.assertEqual(player._call("race.reconnect",{})["session_id"],"two")
-                for body in (b"{",b"[]"):
-                    reply=json.load(urlopen(Request(url,data=body),timeout=2))
-                    self.assertIn("error",reply)
+                    Player("Other", url)._call("race.identity", {})
+                self.assertEqual(player._call("race.reconnect", {})["session_id"], "two")
+                for body in (b"{", b"[]"):
+                    reply = json.load(urlopen(Request(url, data=body), timeout=2))
+                    self.assertIn("error", reply)
             finally:
                 service.shutdown()
                 thread.join(3)
 
     @unittest.skipUnless(HAS_LUA, "requires production Lupa wheel")
     def test_lua_sdk(self):
-        self.assertEqual(self.sdk.evaluate("value=me.health(); return value"),{"result":123})
-        self.assertEqual(self.sdk.evaluate("return value+2"),{"result":125})
-        self.assertTrue(self.sdk.evaluate("return io==nil and os==nil and python==nil and load==nil")["result"])
-        for script in ("while true do end","return require('io')","for i=1,40 do me.state() end"):
+        self.assertEqual(self.sdk.evaluate("value=me.health(); return value"), {"result": 123})
+        self.assertEqual(self.sdk.evaluate("return value+2"), {"result": 125})
+        self.assertTrue(
+            self.sdk.evaluate("return io==nil and os==nil and python==nil and load==nil")["result"]
+        )
+        for script in ("while true do end", "return require('io')", "for i=1,40 do me.state() end"):
             with self.assertRaises(ValueError):
                 self.sdk.evaluate(script)
-        self.assertEqual(self.sdk.evaluate("return me.name()")["result"],STATE["name"])
+        self.assertEqual(self.sdk.evaluate("return me.name()")["result"], STATE["name"])
 
-    @unittest.skipIf(os.name=="nt","server stages Linux symlinks")
+    @unittest.skipIf(os.name == "nt", "server stages Linux symlinks")
     def test_readonly_client_layout(self):
-        root=Path(self.tmp.name)
-        retail=root/"original/_retail_"
+        root = Path(self.tmp.name)
+        retail = root / "original/_retail_"
         retail.mkdir(parents=True)
-        (retail/"Wow.exe").write_bytes(b"MZ")
-        (retail.parent/"Data").mkdir()
-        (retail/"WTF").mkdir()
-        (retail/"WTF/Config.wtf").write_text("private existing user settings")
-        addon=ROOT/"bfa_player/UldirPlayer"
-        exe=prepare(retail.parent,root/"seat",addon,"127.0.0.1")
+        (retail / "Wow.exe").write_bytes(b"MZ")
+        (retail.parent / "Data").mkdir()
+        (retail / "WTF").mkdir()
+        (retail / "WTF/Config.wtf").write_text("private existing user settings")
+        addon = ROOT / "bfa_player/UldirPlayer"
+        exe = prepare(retail.parent, root / "seat", addon, "127.0.0.1")
         self.assertTrue(exe.is_symlink())
-        self.assertTrue((exe.parent.parent/"Data").is_symlink())
-        self.assertTrue((exe.parent/"Interface/AddOns/UldirPlayer/player.lua").is_file())
-        self.assertEqual(prepare(retail.parent,root/"seat",addon,"127.0.0.1"),exe)
-        self.assertIn('SET portal "127.0.0.1"',(exe.parent/"WTF/Config.wtf").read_text())
-        self.assertEqual((retail/"WTF/Config.wtf").read_text(),"private existing user settings")
+        self.assertTrue((exe.parent.parent / "Data").is_symlink())
+        self.assertTrue((exe.parent / "Interface/AddOns/UldirPlayer/player.lua").is_file())
+        self.assertEqual(prepare(retail.parent, root / "seat", addon, "127.0.0.1"), exe)
+        self.assertIn('SET portal "127.0.0.1"', (exe.parent / "WTF/Config.wtf").read_text())
+        self.assertEqual((retail / "WTF/Config.wtf").read_text(), "private existing user settings")
 
 
-@unittest.skipUnless(HAS_LUA and HAS_PIL,"requires production display and Lua wheels")
+@unittest.skipUnless(HAS_LUA and HAS_PIL, "requires production display and Lua wheels")
 class AddonTests(unittest.TestCase):
     def render(self):
         # Execute the actual addon under Lua 5.1, with the documented WoW UI callbacks.
         from lupa.lua51 import LuaRuntime
         from PIL import Image
-        lua=LuaRuntime()
+
+        lua = LuaRuntime()
         lua.execute("""
             clock=100; second=1790000123; scripts={}; pixels={}; texture=0; SlashCmdList={}
             function GetTime() return clock end
@@ -157,71 +196,93 @@ class AddonTests(unittest.TestCase):
                     end}
             end
         """)
-        lua.execute((ROOT/"bfa_player/UldirPlayer/player.lua").read_text())
+        lua.execute((ROOT / "bfa_player/UldirPlayer/player.lua").read_text())
         lua.execute("""
             scripts.OnEvent(nil,"PLAYER_LOGIN"); scripts.OnUpdate()
+            SlashCmdList.ULDIRPLAYER("0 ready")
             second=second+1; clock=clock+1; scripts.OnUpdate()
             scripts.OnEvent(nil,"UNIT_SPELLCAST_SUCCEEDED","player","Cast-1",100780)
             SlashCmdList.ULDIRPLAYER("ab12 barrier"); clock=clock+0.15; scripts.OnUpdate()
         """)
-        image=Image.new("RGB",(384,64))
-        p=lua.globals().pixels
-        for i in range(192*32):
-            value=p[i] or 0
-            color=tuple(255*((value>>k)&1) for k in (2,1,0))
-            x,y=2*(i%192),2*(i//192)
-            image.paste(color,(x,y,x+2,y+2))
+        image = Image.new("RGB", (384, 64))
+        p = lua.globals().pixels
+        for i in range(192 * 32):
+            value = p[i] or 0
+            color = tuple(255 * ((value >> k) & 1) for k in (2, 1, 0))
+            x, y = 2 * (i % 192), 2 * (i // 192)
+            image.paste(color, (x, y, x + 2, y + 2))
         return image
 
     def test_addon_frame(self):
-        image=self.render()
-        sid,first,records=read_frame(image,(1,1))
+        image = self.render()
+        sid, first, records = read_frame(image, (1, 1))
         self.assertTrue(sid.startswith(STATE["guid"]))
-        self.assertGreater(first,1)
-        self.assertEqual([(row[1],row[2]) for row in records],[
-            ("spell_cast",{"source_guid":STATE["guid"],"spell_id":100780,"cast_guid":"Cast-1"}),
-            ("_reply",{"id":"ab12","value":{"calibrated":True}})])
-        image.putpixel((43,1),(0,0,0))
-        self.assertIsNone(read_frame(image,(1,1)))
+        self.assertGreater(first, 1)
+        self.assertEqual(
+            [(row[1], row[2]) for row in records],
+            [
+                (
+                    "spell_cast",
+                    {"source_guid": STATE["guid"], "spell_id": 100780, "cast_guid": "Cast-1"},
+                ),
+                ("_reply", {"id": "ab12", "value": {"calibrated": True}}),
+            ],
+        )
+        image.putpixel((43, 1), (0, 0, 0))
+        self.assertIsNone(read_frame(image, (1, 1)))
 
-    @unittest.skipUnless(shutil.which("Xvfb") and shutil.which("xdotool") and importlib.util.find_spec("mss"),
-                         "requires Linux player image")
+    @unittest.skipUnless(
+        shutil.which("Xvfb") and shutil.which("xdotool") and importlib.util.find_spec("mss"),
+        "requires Linux player image",
+    )
     def test_real_x11_display_and_input(self):
         import ctypes as c
+
         # Each test reserves its own X display and renders the addon's pixels into X11.
-        with subprocess.Popen(["Xvfb","-displayfd","1","-screen","0","1024x768x24","-nolisten","tcp"],
-                              stdout=subprocess.PIPE,text=True) as proc:
+        with subprocess.Popen(
+            ["Xvfb", "-displayfd", "1", "-screen", "0", "1024x768x24", "-nolisten", "tcp"],
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as proc:
             try:
-                name=":"+proc.stdout.readline().strip()
-                x=c.CDLL("libX11.so.6")
-                def function(f,args,r):
-                    fn=getattr(x,f); fn.argtypes=args; fn.restype=r
+                name = ":" + proc.stdout.readline().strip()
+                x = c.CDLL("libX11.so.6")
+
+                def function(f, args, r):
+                    fn = getattr(x, f)
+                    fn.argtypes = args
+                    fn.restype = r
                     return fn
-                ptr,ul=c.c_void_p,c.c_ulong
-                d=function("XOpenDisplay",[c.c_char_p],ptr)(name.encode())
+
+                ptr, ul = c.c_void_p, c.c_ulong
+                d = function("XOpenDisplay", [c.c_char_p], ptr)(name.encode())
                 self.assertTrue(d)
-                root=function("XDefaultRootWindow",[ptr],ul)(d)
-                gc=function("XCreateGC",[ptr,ul,ul,ptr],ptr)(d,root,0,None)
-                select=function("XSetForeground",[ptr,ptr,ul],c.c_int)
-                draw=function("XFillRectangle",[ptr,ul,ptr,c.c_int,c.c_int,c.c_uint,c.c_uint],c.c_int)
-                img=self.render()
-                for py in range(0,64,2):
-                    for px in range(0,384,2):
-                        r,g,b=img.getpixel((px,py))
-                        select(d,gc,(r<<16)|(g<<8)|b)
-                        draw(d,root,gc,px,py,2,2)
-                function("XSync",[ptr,c.c_int],c.c_int)(d,0)
-                screen=Display(name)
-                frames=screen.frames()
+                root = function("XDefaultRootWindow", [ptr], ul)(d)
+                gc = function("XCreateGC", [ptr, ul, ul, ptr], ptr)(d, root, 0, None)
+                select = function("XSetForeground", [ptr, ptr, ul], c.c_int)
+                draw = function(
+                    "XFillRectangle", [ptr, ul, ptr, c.c_int, c.c_int, c.c_uint, c.c_uint], c.c_int
+                )
+                img = self.render()
+                for py in range(0, 64, 2):
+                    for px in range(0, 384, 2):
+                        r, g, b = img.getpixel((px, py))
+                        select(d, gc, (r << 16) | (g << 8) | b)
+                        draw(d, root, gc, px, py, 2, 2)
+                function("XSync", [ptr, c.c_int], c.c_int)(d, 0)
+                screen = Display(name)
+                frames = screen.frames()
                 try:
-                    self.assertEqual(next(frames),read_frame(img,(1,1)))
+                    self.assertEqual(next(frames), read_frame(img, (1, 1)))
                 finally:
                     frames.close()
-                screen.point(50,50,[1024,768],1)
-                where=subprocess.check_output(["xdotool","getmouselocation"],env=screen.env,text=True)
-                self.assertIn("x:512 y:384",where)
+                screen.point(50, 50, [1024, 768], 1)
+                where = subprocess.check_output(
+                    ["xdotool", "getmouselocation"], env=screen.env, text=True
+                )
+                self.assertIn("x:512 y:384", where)
                 screen.command("/ubq abcd barrier")
-                screen.hold("w",.01)
-                function("XCloseDisplay",[ptr],c.c_int)(d)
+                screen.hold("w", 0.01)
+                function("XCloseDisplay", [ptr], c.c_int)(d)
             finally:
                 proc.terminate()

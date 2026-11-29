@@ -92,6 +92,22 @@ class StageTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "refusing to import"):
                 project.import_sql(Path("."))
 
+    def test_mythic_taloc_preserves_other_difficulties_and_guards_physical_frame(self):
+        source = ("210456400\t14,15,16,17\t-17.5101\t0.185685\t0.136842\t6.28056\t"
+                  "-269.164\t-256.042\t1120.57\t3.22886\t-349.704\t-255.621\t1120.95\t357.276")
+        project = Mock()
+        project.sql.side_effect = [source, "1\t0\t0\t0\t0", "210456401"]
+        correction = stage._taloc(project)
+        x, y, z, _ = correction["world_position"]
+        self.assertAlmostEqual(x, -251.70435, places=4)
+        self.assertAlmostEqual(y, -254.70086, places=4)
+        self.assertAlmostEqual(z, 1120.70684, places=4)
+        self.assertIn("spawnDifficulties='14,15,17'", project.sql.call_args.args[0])
+        self.assertEqual(correction["route"][-1], {"action":"forward", "seconds":2.264})
+        project.sql.side_effect = [source.replace("-17.5101", "-251.70435")]
+        with self.assertRaisesRegex(ValueError, "geometry differs"):
+            stage._taloc(project)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,6 +42,7 @@ local function json(x)
 end
 
 local sid, head, tail, queue = "", 1, 0, {}
+local screenReady = false
 local serverSecond, tickAtSecond, calibrated
 local function unixMS()
     local sec, tick = GetServerTime(), GetTime()
@@ -64,6 +65,9 @@ local function add(kind, data)
 end
 local function render()
     if head > tail then return end
+    -- A loading screen may hide the UI for several seconds. Hold the opening
+    -- frame until the external reader has actually seen it and pressed Enter.
+    if head > 1 and not screenReady then return end
     local first, n, entries = head, 0, {}
     while head <= tail and n+#queue[head]+1 < 1840 do
         local entry=queue[head]
@@ -109,11 +113,12 @@ local function state()
     local _,_,difficulty,_,_,_,_,instanceMap = GetInstanceInfo()
     -- Native realm X points north (visual map Y). UnitPosition returns this axis first.
     local x,y,z,map = UnitPosition("player")
+    local inside=IsInInstance()
     local pos = nil
     if x and y and (x~=0 or y~=0) then pos = {x=x, y=y, z=z} end
     return {name=UnitName("player"), guid=UnitGUID("player"), build=tonumber(clientBuild),
-        map=(map and map>0) and map or instanceMap, position=pos,
-        difficulty=IsInInstance() and difficulty or GetRaidDifficultyID(),
+        map=(inside or not map or map==0) and instanceMap or map, position=pos,
+        difficulty=inside and difficulty or GetRaidDifficultyID(),
         health=UnitHealth("player"), max_health=UnitHealthMax("player"), power=UnitPower("player"),
         alive=not UnitIsDeadOrGhost("player"), in_combat=UnitAffectingCombat("player") and true or false,
         moving=GetUnitSpeed("player")>0, facing=GetPlayerFacing(), casting=UnitCastingInfo("player"),
@@ -129,7 +134,14 @@ SlashCmdList.ULDIRPLAYER = function(line)
     local id,op,arg=line:match("^(%x+) (%a+)%s*(.*)$")
     if not id or #id>48 then return end
     local result
-    if op=="barrier" then result={calibrated=calibrated and true or false}
+    if op=="ready" then screenReady=true; return
+    elseif op=="barrier" then result={calibrated=calibrated and true or false}
+    elseif op=="extra" then
+        result={available=false}
+        if ExtraActionButton1 and ExtraActionButton1:IsVisible() and ExtraActionButton1.action then
+            local kind,id=GetActionInfo(ExtraActionButton1.action)
+            result={available=true,kind=kind,id=id,name=kind=="spell" and GetSpellInfo(id) or nil}
+        end
     elseif op=="spell" then
         local spell=tonumber(arg)
         if spell then

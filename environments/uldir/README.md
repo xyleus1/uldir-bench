@@ -17,7 +17,7 @@ docker build -t uldir-seat:local runtime
 python -m uldir run --scale test --dry-run
 ```
 
-For a live run, serve `Qwen/Qwen3-8B` at `http://127.0.0.1:8000/v1` and set `ULDIR_REALMS` to the host's staged realm manifest or manifest pool. Without `--dry-run`, the launcher uses ordinary players and the server's encounter log. See the [realm instructions](../../world/README.md) for staging prerequisites. [Race configuration](../../configs/uldir/race.toml) · [Training](../../training/README.md)
+For a live run, `python -m uldir stage --scale test` starts the Qwen3-8B server, checks its tool calls and returns the private paths to the realm manifest and player references. Set `ULDIR_REALMS` and `ULDIR_MANUALS` on the worker. Both fleet sizes use ordinary game clients and the native encounter log. [Staging and smoke test](../../world/README.md) · [Race configuration](../../configs/uldir/race.toml) · [Training](../../training/README.md)
 
 Put the player-facing game manual, encounter journal and ability reference in `$ULDIR_MANUALS/manual.txt`, `journal.txt` and `abilities.txt` on the worker. The environment includes a short Lua SDK reference, which `sdk.txt` can replace with the bridge's full documentation. The race receipt records a digest for each document served. Guilds share their board only with other guilds in the same race.
 
