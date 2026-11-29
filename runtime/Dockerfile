@@ -1,8 +1,8 @@
 FROM python:3.12-slim-bookworm
 
 # The released Linux archive includes the binary and its corresponding rlm Python package.
-ARG PRIME_AGENT_VERSION=0.10.6-beta.48
-ARG PRIME_AGENT_SHA256=afa6ed2e0b2a44c148c8b1241e638cc027be8f6a38e15667ea9eeb81986066a9
+ARG PRIME_AGENT_VERSION=0.10.6-beta.55
+ARG PRIME_AGENT_SHA256=563c2d160f43208316aef9dbd2833d864f0bfe2e8570920ef619843bdfead759
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /opt/uldir/prime \

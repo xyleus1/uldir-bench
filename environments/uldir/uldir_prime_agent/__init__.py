@@ -18,8 +18,8 @@ class UldirPrimeAgentHarness(PrimeAgentHarness):
 
     async def setup(self, runtime):
         result = await runtime.run([self._bin(), "--version"], {})
-        if result.exit_code or result.stdout.strip() != "0.10.6-beta.48":
-            raise RuntimeError("the seat runtime must contain Prime Agent 0.10.6-beta.48")
+        if result.exit_code or result.stdout.strip() != "0.10.6-beta.55":
+            raise RuntimeError("the seat runtime must contain Prime Agent 0.10.6-beta.55")
         await ACPHarness.setup(self, runtime)
 
     async def prepare_acp(self, ctx, trace, runtime, endpoint, secret, mcp_urls, data):
