@@ -41,7 +41,7 @@ uv pip install --python .venv/bin/python --no-deps -e . -e environments/uldir
 .venv/bin/python -m unittest discover -s tests -p 'test_training_native.py' -k NativeRelay -v
 ```
 
-The separate `PinnedTrainer` test needs the patched release and its trainer-side dependencies, including CPU PyTorch and Triton for a CPU checkout. It passes typed Verifiers nodes through the registered algorithm, Prime's sample compiler, stale-token mask and IPO gradient. Neither integration test downloads a model.
+The separate `PinnedTrainer` test uses CPU PyTorch, Triton and Flash Linear Attention with the patched release. The relay workflow pins the install commands. It passes typed Verifiers nodes through the registered algorithm, Prime's sample compiler and stale-token mask. A real AdamW step applies the IPO loss to Prime's rank-32 LoRA layer on a tiny linear model. It checks that the selected action becomes more likely and the frozen base weights stay byte-identical. Neither integration test downloads Qwen. [Linux CI recipe](../.github/workflows/relay.yml)
 
 The GPU recipe assumes one trainer GPU, one inference GPU and a shared checkpoint directory. Each Docker seat must have the ordinary `raider` user, the pinned Prime Agent beta at `/opt/uldir/prime/prime-agent`, and its matching kernel at `/opt/uldir/kernel/bin/python`. Tag this image `uldir-seat:local` on each environment worker. The upstream ACP harness starts a process per session. Our adapter preserves the full Hugging Face model name on Prime's trace-scoped chat-completions transport. The runtime uses framework-only egress. [Verifiers ACP sessions](https://github.com/PrimeIntellect-ai/verifiers/blob/16cc409ec6c6512da99238598666f83daed20c2c/verifiers/v1/acp/__init__.py#L114-L141)
 
