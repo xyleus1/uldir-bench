@@ -52,7 +52,8 @@ def seat_evidence(trace, snapshot):
     client = getattr(config, "client", None)
     route = getattr(client, "base_url", "").rstrip("/")
     client_type = "train" if snapshot["mode"] == "training" else "eval"
-    linked = {call.node for call in calls} == {i for i, node in enumerate(trace.nodes) if node.sampled}
+    sampled = {i for i, node in enumerate(trace.nodes) if node.sampled}
+    linked = len(calls) == len(sampled) and {call.node for call in calls} == sampled
     requested = dict(Counter(call.model for call in calls if call.model))
     # TrainClient synthesizes Response.model from the request. For training
     # the independent evidence is the engine's version on each sampled token.
@@ -60,7 +61,7 @@ def seat_evidence(trace, snapshot):
     version_counts = Counter()
     token_count = 0
     covered = True
-    if snapshot["mode"] == "training":
+    if snapshot["mode"] == "training" and linked:
         for call in calls:
             node = trace.nodes[call.node]
             length = int(node.mask.sum())

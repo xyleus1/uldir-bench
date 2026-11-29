@@ -40,6 +40,9 @@ class RaidPolicyTests(unittest.IsolatedAsyncioTestCase):
                                 calls=[call], agent=SimpleNamespace(config=ctx))
         roots = {("guild-0", 0): SimpleNamespace(trace=trace)}
         self.assertIsNotNone(policy_receipt(roots, 1, opening, opening)[0])
+        call.node = len(trace.nodes)
+        self.assertIsNone(policy_receipt(roots, 1, opening, opening)[0])
+        call.node = 0
         self.assertIsNone(policy_receipt(roots, 2, opening, opening)[0])
         self.assertIsNone(policy_receipt(roots, 1, opening, {**opening, "checkpoint_step": 8})[0])
         node.weight_versions = [SimpleNamespace(start=1, end=2, version="7")]
