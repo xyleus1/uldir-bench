@@ -11,7 +11,7 @@ python -m uldir run --scale test   # 2 guilds, 40 characters
 python -m uldir run --scale real   # 100 guilds, 2,000 characters
 ```
 
-Both use [the same race configuration](configs/uldir/race.toml). Set `ULDIR_REALMS` to the operator's realm manifest or pool. Add `--dry-run` to inspect the resolved configuration. Qwen3-8B plays every seat.
+Both use [the same race configuration](configs/uldir/race.toml). The launcher finds the manifest staged for that scale. Set `ULDIR_REALMS` to use a different manifest or pool. Add `--dry-run` to inspect the resolved configuration. Qwen3-8B plays every seat.
 
 The shared reward is minus the elapsed hours to the first clear. A guild can save the whole race time by sharing a useful wipe. Spending a minute reviewing footage costs a minute only to the extent that it delays the winning clear. [Experiment](EXPERIMENT.md) · [Environment](environments/uldir/uldir_raid/) · [Upstream projects](.gitmodules)
 

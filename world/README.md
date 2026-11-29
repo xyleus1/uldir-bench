@@ -25,10 +25,9 @@ The release stores Taloc's elevator-relative coordinates on an ordinary creature
 ## Open the race
 
 ```sh
-python -m uldir stage --scale test
-export ULDIR_REALMS="$ULDIR_PRIVATE/deployments/test/realms.json"
-export ULDIR_MANUALS="$ULDIR_PRIVATE/manuals"
-python -m uldir run --scale test
+scale=test
+python -m uldir stage --scale "$scale"
+python -m uldir run --scale "$scale"
 ```
 
 This starts forty game clients in two isolated guilds and serves a pinned Qwen3-8B on loopback through vLLM. Staging verifies the model identity, context window and tool calling. Each character has a private writable client profile. Each guild has its own realm, login service, MySQL data and private judge log. The inference and player RPC ports bind to host loopback. All twenty seats must log in outside the portal before the race begins. The realm records who entered and which boss changed state. The replay recorder waits for a timestamped barrier from every active player before publishing the completed pull on the board.

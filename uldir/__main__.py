@@ -42,8 +42,17 @@ def main():
     try:
         if args.command in ("run", "train"):
             from .launch import evaluate, train
-            if not args.dry_run and not os.environ.get("ULDIR_REALMS"):
-                raise ValueError("set ULDIR_REALMS to the host's staged Battle for Azeroth realm manifest or pool")
+            if not args.dry_run:
+                private = Path(os.environ.get("ULDIR_PRIVATE", "~/.local/share/uldir/fixture")).expanduser()
+                if args.command == "run" and not os.environ.get("ULDIR_REALMS"):
+                    staged = private / "deployments" / args.scale / os.environ.get("ULDIR_ALLOCATION", "") / "realms.json"
+                    if not staged.is_file():
+                        raise ValueError(f"stage --scale {args.scale} on this host first or set ULDIR_REALMS")
+                    os.environ["ULDIR_REALMS"] = str(staged.resolve())
+                if not os.environ.get("ULDIR_REALMS"):
+                    raise ValueError("set ULDIR_REALMS to a pool of fresh race manifests for training")
+                if (private / "manuals").is_dir():
+                    os.environ.setdefault("ULDIR_MANUALS", str((private / "manuals").resolve()))
             guilds = GUILD_COUNTS[args.scale]
             print(f"Mythic Uldir | {guilds} guilds per race | {guilds * SEATS} characters per race", flush=True)
             (train if args.command == "train" else evaluate)(args.scale, args.dry_run)

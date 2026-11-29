@@ -9,6 +9,25 @@ from uldir import stage
 
 
 class StageTests(unittest.TestCase):
+    def test_frozen_launcher_selects_staged_allocation_for_its_scale(self):
+        import io
+        import os
+        from uldir.__main__ import main
+        with TemporaryDirectory() as tmp:
+            private = Path(tmp)
+            run = private / "deployments/test/round-2/realms.json"
+            run.parent.mkdir(parents=True)
+            run.touch()
+            (private / "manuals").mkdir()
+            actual = {}
+            def evaluate(scale, dry_run):
+                actual.update(scale=scale, realms=os.environ["ULDIR_REALMS"], manuals=os.environ["ULDIR_MANUALS"])
+            with (patch.dict(os.environ, {"ULDIR_PRIVATE": tmp, "ULDIR_ALLOCATION": "round-2"}, clear=True),
+                  patch("sys.argv", ["uldir", "run", "--scale", "test"]), patch("uldir.launch.evaluate", evaluate),
+                  contextlib.redirect_stdout(io.StringIO())):
+                main()
+            self.assertEqual(actual, dict(scale="test", realms=str(run.resolve()), manuals=str(private.resolve() / "manuals")))
+
     def test_smoke_is_separate_and_scale_is_one_switch(self):
         for scale, groups in (("test", 2), ("real", 100)):
             with patch.object(stage, "_run", side_effect=AssertionError):
