@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from uldir.scoreboard import BOSSES, MARKER
 
@@ -15,6 +16,70 @@ from uldir.scoreboard import BOSSES, MARKER
 @unittest.skipUnless(importlib.util.find_spec("verifiers") and importlib.util.find_spec("uldir_raid"),
                      "install the native training environment")
 class RaidPolicyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_next_decision_times_delivered_review_observations(self):
+        from uldir.forum import RaceArchive
+        from uldir_raid.players import GuildPlayers
+
+        with TemporaryDirectory() as tmp, RaceArchive(Path(tmp) / "board", "forum") as board:
+            def publish(guild):
+                return board.finish_raid_pull(1, guild, 1, boss=BOSSES[0], instance=1,
+                                              killed=False, checkpoint=0, events=[{"elapsed_ms": 0}])
+
+            own, other = publish("guild-0"), publish("guild-1")
+            thread = board.post(1, "guild-1", "Try a slower handoff", key="post", evidence=[other])
+            commands = iter([
+                (50, {"action": "replay", "replay_id": own}),
+                (3, {"action": "replay", "replay_id": other, "guild": "guild-0"}),
+                (9, {"action": "search", "feed": "forum", "query": "absent"}),
+                (7, {"action": "search", "feed": "forum", "query": "handoff"}),
+                (2, {"action": "evidence", "thread_id": thread}),
+            ])
+            clock, views, events = [100.], [], []
+            pending = asyncio.Event()
+            trace = SimpleNamespace(nodes=[], id="seat")
+            crew = GuildPlayers("guild-0", None, [None], board, {}, events.append)
+            crew.pull = 1
+            crew.replay = own
+
+            async def turn(payload):
+                views.append(json.loads(payload))
+                item = next(commands, None)
+                if item is None:
+                    clock[0] += 4
+                    crew.cutoff = clock[0]
+                    clock[0] += 1  # Delayed host handling of the terminal record.
+                    crew.set_phase("holding")
+                    clock[0] += 99  # Model transport drains after the clear.
+                    pending.set()
+                    await asyncio.Future()
+                duration, action = item
+                clock[0] += duration
+                return SimpleNamespace(terminated=False, last_reply=json.dumps(action))
+
+            with patch("uldir_raid.players.monotonic", side_effect=lambda: clock[0]):
+                crew.set_phase("review")
+                worker = asyncio.create_task(crew.serve(0, SimpleNamespace(turn=turn, trace=trace)))
+                observing = asyncio.create_task(pending.wait())
+                try:
+                    async with asyncio.timeout(10):
+                        done, _ = await asyncio.wait([worker, observing], return_when=asyncio.FIRST_COMPLETED)
+                        if worker in done:
+                            worker.result()
+                finally:
+                    worker.cancel()
+                    observing.cancel()
+                    await asyncio.gather(worker, observing, return_exceptions=True)
+            observed = [e for e in events if e["event"] == "review_observation"]
+            self.assertEqual([(e["source_kind"], e["source_ids"], e["source_action"], e["action_request"],
+                               e["finished"] - e["decision_started"]) for e in observed],
+                             [("own_replay", [own], "replay", 1, 3), ("other_replay", [other], "replay", 2, 9),
+                              ("forum", [thread], "search", 4, 2), ("forum", [thread], "evidence", 5, 4)])
+            self.assertEqual([e["source_guild"] for e in observed[:2]], ["guild-0", "guild-1"])
+            self.assertEqual(views[1]["last_action_result"]["replay_id"], own)
+            self.assertEqual(views[2]["last_action_result"]["replay_id"], other)
+            self.assertEqual(views[3]["last_action_result"]["rows"], [])
+            self.assertEqual(views[-1]["last_action_result"]["thread_id"], thread)
+
     async def test_forty_persistent_seats_receive_the_same_native_reward(self):
         asyncio.get_running_loop().set_debug(False)
         import numpy as np

@@ -41,6 +41,21 @@ def reject_nonfinite(value):
     raise ValueError(f"{value} is not a JSON number")
 
 
+def review_source(guild, command, result):
+    """Identify the public or private evidence in an actual tool result."""
+    action = command["action"]
+    if action == "replay" and result["events"]:
+        owner = result["guild"]
+        return {"source_kind": "own_replay" if owner == guild else "other_replay",
+                "source_ids": [result["replay_id"]], "source_guild": owner,
+                "start_ms": result["start_ms"], "after": command.get("after", -1)}
+    if action == "search" and result["rows"]:
+        kind = {"forum": "forum", "private": "private", "replays": "replay_index"}[command["feed"]]
+        return {"source_kind": kind, "source_ids": [row["id"] for row in result["rows"]]}
+    if action == "evidence":
+        return {"source_kind": "forum", "source_ids": [result["thread_id"]]}
+
+
 async def finish_io(operation):
     """Finish a submitted write before closing its board or releasing its realm."""
     task = asyncio.create_task(operation)
@@ -68,13 +83,23 @@ class GuildPlayers:
         self.pull = 0
         self.replay = None
         self.cutoff = None
+        self.observations = {}
         self.applied_nodes = [set() for _ in seats]
 
     def set_phase(self, phase):
         previous = self.changed
+        end = monotonic()
+        for seat in tuple(self.observations):
+            self.finish_observation(seat, end)
         self.phase = phase
         self.changed = asyncio.Event()
         previous.set()
+
+    def finish_observation(self, seat, end):
+        observation = self.observations.pop(seat, None)
+        if observation is not None:
+            end = min(end, self.cutoff) if self.cutoff is not None else end
+            self.log({**observation, "finished": max(end, observation["decision_started"])})
 
     async def play(self, pull, observe):
         self.pull = pull
@@ -91,7 +116,11 @@ class GuildPlayers:
         self.replay = replay_id
         self.ready.clear()
         self.set_phase("review")
-        await self.ready.wait()
+        try:
+            await self.ready.wait()
+        finally:
+            if self.phase == "review":
+                self.set_phase("holding")
 
     def _review_action(self, command, key):
         action = command["action"]
@@ -125,6 +154,7 @@ class GuildPlayers:
     async def serve(self, seat, interaction):
         feedback = None
         previous_action = None
+        pending_source = None
         index = 0
         while True:
             phase, changed = self.phase, self.changed
@@ -139,9 +169,18 @@ class GuildPlayers:
                 view["own_replay"] = self.replay
             if changed.is_set():
                 continue
+            payload = json.dumps(view, ensure_ascii=False)
             start = monotonic()
             first_node = len(interaction.trace.nodes)
-            reply = await interaction.turn(json.dumps(view, ensure_ascii=False))
+            if pending_source is not None:
+                self.observations[seat] = {"event": "review_observation", "guild": self.guild, "seat": seat,
+                                           "pull": self.pull, "phase": phase, "trace": interaction.trace.id,
+                                           "decision_started": start, **pending_source}
+                pending_source = None
+            try:
+                reply = await interaction.turn(payload)
+            finally:
+                self.finish_observation(seat, monotonic())
             if reply.terminated:
                 raise RuntimeError(f"{self.guild} seat {seat} lost its player interaction")
             if changed.is_set():
@@ -178,6 +217,10 @@ class GuildPlayers:
                     source = {k: cmd[k] for k in ("feed", "query", "replay_id", "start_ms", "after",
                                                    "before", "reply_to", "thread_id", "evidence") if k in cmd}
                     feedback = await finish_io(asyncio.to_thread(self._review_action, cmd, key))
+                    artifact = review_source(self.guild, cmd, feedback)
+                    if artifact is not None:
+                        pending_source = {**artifact, "action_request": index, "source_pull": pull,
+                                          "source_action": action}
                     if action in ("post", "note"):
                         source["message_id"] = feedback
                     if action == "search":

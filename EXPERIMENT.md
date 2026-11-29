@@ -14,6 +14,8 @@ The forum records which replay each claim cites. If forty guilds discuss the sam
 
 Give each participating seat the same return, `-elapsed_seconds / 3600`. A guild that wiped can earn the shared return if its finding helps another guild finish sooner. Reviewing, posting and starting another pull are policy decisions. There is no per-message reward and no charge per viewer. The trace records who opened which replay or thread, when, and when the guild pulled again. A replay opened during an unavoidable runback can add no time to the clear.
 
+The report distinguishes fetching a replay from giving the player its contents. `review_input_wall_seconds` counts the time spent on decisions that received footage from the player's own guild, footage from a rival, or evidence from the forum. The combined total counts overlapping decisions once. To see whether a player used a clue, follow that decision to the next pull.
+
 Train across repeated, independently staged races of the same size. Clear outcomes train actions taken during combat and review through Prime's sampled model traces. Interrupted races do not count as completed training samples. Evaluate a frozen checkpoint before and after training under the same fleet size, model-serving capacity and opening state. Report elapsed time, total pulls, observed progress, incomplete runs and inference usage. Comparing two guilds with one hundred shows how the race scales. Attributing a gain specifically to the forum would require a separate controlled study.
 
 Method's historical time is a reference. A direct speed comparison with people requires a human run on the same realm build and opening gear. [Method's raid history](https://www.method.gg/raid-history/battle-for-azeroth)

@@ -145,7 +145,8 @@ async def run_race(scale, archive, play_pull, review, *, clock=monotonic, on_eve
             "furthest_boss_count": max(g["furthest_boss_count"] for g in standings.values()), "guilds": standings,
         }
 
-    emit("race_started", None, None, at=started, scale=scale, guild_count=len(guilds), seats_per_guild=SEATS)
+    emit("race_started", None, None, at=started, scale=scale, guild_count=len(guilds),
+         seats_per_guild=SEATS, review_observation_version=1)
     workers = {name: asyncio.create_task(run_guild(name, g)) for name, g in guilds.items()}
     controls = [asyncio.create_task(finished.wait()), asyncio.create_task(stop.wait())]
     tasks = [*workers.values(), *controls]

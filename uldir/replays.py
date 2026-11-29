@@ -41,6 +41,6 @@ def read_clip(directory, receipt, start_ms, after, limit):
         rows = conn.execute("""SELECT ordinal,body FROM events WHERE clip=? AND ordinal>=MAX(?,
             (SELECT ordinal FROM events WHERE clip=? AND ms>=? ORDER BY ms,ordinal LIMIT 1))
             ORDER BY ordinal LIMIT ?""", (clip, after + 1, clip, start_ms, limit + 1)).fetchall()
-    return {"replay_id": receipt["replay_id"], "start_ms": start_ms,
+    return {"replay_id": receipt["replay_id"], "guild": receipt["guild"], "start_ms": start_ms,
             "events": [json.loads(body) for _, body in rows[:limit]],
             "next_after": rows[limit-1][0] if len(rows) > limit else None}

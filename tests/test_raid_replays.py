@@ -21,6 +21,7 @@ class RaidReplays(unittest.TestCase):
                 self.assertNotIn("events", header)
                 self.assertEqual(reader.thread_evidence(1, "b", post)["distinct_replays"], 1)
                 page = reader.replay_clip(1, "b", ref, start_ms=31_000, limit=1)
+                self.assertEqual(page["guild"], "a")
                 self.assertEqual([event["cast"] for event in page["events"]], ["first"])
                 tail = reader.replay_clip(1, "a", ref, start_ms=31_000, after=page["next_after"])
                 self.assertEqual([event["cast"] for event in tail["events"]], ["second", "end"])

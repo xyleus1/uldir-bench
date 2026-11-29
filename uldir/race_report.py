@@ -49,6 +49,10 @@ def race_report(directory):
     observed_to, origin = 0.0, None
     active = {}
     review, decisions = _Coverage(), _Coverage()
+    # Wall time with a fresh artifact in the model request measures exposure.
+    # The clock cannot establish whether a player understood or acted on it.
+    inputs = {name: _Coverage() for name in ("own_replay", "other_replay", "forum")}
+    any_input, input_log = _Coverage(), False
     guild_seconds = 0.0
     artifact_actions = {"post": 0, "search": 0, "replay": 0, "evidence": 0}
     opened, completed = set(), defaultdict(set)
@@ -71,6 +75,7 @@ def race_report(directory):
                 key = event.get("guild"), event.get("pull")
                 if kind == "race_started":
                     scale = event["scale"]
+                    input_log = event.get("review_observation_version") == 1
                 elif kind == "pull_started":
                     confirmed_pulls += 1
                 elif kind == "pull_finished" and event["killed"]:
@@ -82,6 +87,18 @@ def race_report(directory):
                     end = min(at, elapsed) if elapsed is not None else at
                     guild_seconds += max(0, end - start)
                     review.add(start, end)
+                elif kind == "review_observation":
+                    input_log = True
+                    start, end = event["decision_started"], event["finished"]
+                    if origin is not None:
+                        observed_to = max(observed_to, end - origin)
+                        start = max(start, origin)
+                        if elapsed is not None:
+                            end = min(end, origin + elapsed)
+                    source = event["source_kind"]
+                    if event["phase"] == "review" and source in inputs:
+                        inputs[source].add(start, end)
+                        any_input.add(start, end)
                 elif kind == "seat_action":
                     if origin is not None:
                         observed_to = max(observed_to, event["finished"] - origin)
@@ -116,5 +133,7 @@ def race_report(directory):
         "distinct_replays_opened": len(opened) if has_log else None,
         "review_phase_guild_seconds": guild_seconds if has_log else None,
         "review_phase_wall_seconds": review.seconds() if has_log else None,
+        "review_input_wall_seconds": ({"any": any_input.seconds(), **{k: v.seconds() for k, v in inputs.items()}}
+                                      if input_log else None),
         "artifact_decision_wall_seconds": decisions.seconds() if has_log else None, "event_log_present": has_log,
     }

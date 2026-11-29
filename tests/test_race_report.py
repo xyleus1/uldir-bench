@@ -42,6 +42,30 @@ class RaceReportTests(unittest.TestCase):
         self.assertEqual(row["distinct_replays_opened"], 1)
         self.assertEqual((row["review_phase_guild_seconds"], row["review_phase_wall_seconds"]), (20, 12))
         self.assertEqual(row["artifact_decision_wall_seconds"], 8)
+        self.assertIsNone(row["review_input_wall_seconds"])  # Older event logs lack observation timing.
+
+    def test_review_requests_count_once_per_source_and_stop_at_first_clear(self):
+        start = {"event": "race_started", "scale": "test", "seconds": 0, "absolute_monotonic": 100,
+                 "review_observation_version": 1}
+
+        def observation(guild, seat, kind, begin, end):
+            return {"event": "review_observation", "phase": "review", "guild": guild, "seat": seat,
+                    "source_kind": kind, "decision_started": 100 + begin, "finished": 100 + end}
+
+        events = [start, observation("a", 0, "own_replay", 1, 4), observation("b", 7, "own_replay", 3, 6),
+                  observation("b", 1, "forum", 2, 5), observation("a", 0, "other_replay", 7, 12),
+                  observation("b", 0, "forum", 11, 15), observation("b", 2, "private", 6, 7)]
+        receipt = {"status": "cleared", "winner": "a", "elapsed_seconds": 10,
+                   "guilds": {"a": {"lockouts": {"1": BOSSES}}}}
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "result.json").write_text(json.dumps(receipt))
+            log = path / "events.jsonl"
+            log.write_text(json.dumps(start) + "\n")
+            self.assertEqual(race_report(path)["review_input_wall_seconds"]["any"], 0)
+            log.write_text("".join(json.dumps(e) + "\n" for e in events))
+            self.assertEqual(race_report(path)["review_input_wall_seconds"],
+                             {"any": 8, "own_replay": 5, "other_replay": 3, "forum": 3})
 
     def test_interrupted_log_and_infrastructure_receipt(self):
         with TemporaryDirectory() as tmp:
