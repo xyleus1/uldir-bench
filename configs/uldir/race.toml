@@ -1,0 +1,24 @@
+model = "Qwen/Qwen3-8B"
+num_rollouts = 1
+max_concurrent = 1
+output_dir = "outputs"
+
+[client]
+base_url = "http://127.0.0.1:8000/v1"
+
+[select]
+limit = 1
+
+[env]
+scale = "test"
+
+[env.taskset]
+id = "uldir-raid"
+
+[env.raider.harness]
+id = "uldir-raid"
+
+[env.raider.runtime]
+type = "docker"
+image = "uldir-seat:local"
+allow = []

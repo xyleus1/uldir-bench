@@ -9,6 +9,11 @@ from uuid import uuid4
 class RPCError(RuntimeError):
     """The client daemon rejected the call or returned an invalid response."""
 
+    def __init__(self, message, *, code=None, detail=""):
+        super().__init__(message)
+        self.code = code
+        self.detail = detail
+
 
 class Player:
     def __init__(self, character: str, endpoint: str = "http://127.0.0.1:8780/rpc"):
@@ -36,7 +41,8 @@ class Player:
             raise RPCError(f"{method} received an invalid JSON-RPC response")
         if "error" in body:
             error = body["error"]
-            raise RPCError(f"{method}: {error}")
+            details = error if isinstance(error, dict) else {}
+            raise RPCError(f"{method}: {error}", code=details.get("code"), detail=details.get("message", ""))
         if "result" not in body:
             raise RPCError(f"{method} returned no result")
         return body["result"]

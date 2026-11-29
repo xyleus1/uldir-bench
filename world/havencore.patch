@@ -256,8 +256,8 @@ index 941a31d..ae5feeb 100644
 +            case NOT_STARTED: label = "not_started"; break;
 +            default:          return true;
          }
-+        TC_LOG_INFO("server.uldir", "ULDIR_EVENT {\"v\":1,\"instance\":%u,\"map\":1861,\"difficulty\":16,\"boss\":\"%s\",\"state\":\"%s\",\"tick_ms\":%u}",
-+            instance->GetInstanceId(), names[id], label, GameTime::GetGameTimeMS());
++        TC_LOG_INFO("server.uldir", "ULDIR_EVENT {\"v\":1,\"instance\":%u,\"map\":1861,\"difficulty\":16,\"boss\":\"%s\",\"state\":\"%s\",\"tick_ms\":%u,\"unix_ms\":%lld}",
++            instance->GetInstanceId(), names[id], label, GameTime::GetGameTimeMS(), static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()));
 +        return true;
      }
  };

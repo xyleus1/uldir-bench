@@ -7,6 +7,9 @@ from verifiers.v1.harnesses.prime_agent.harness import KEY_VAR, PrimeAgentHarnes
 
 
 class UldirPrimeAgentHarness(PrimeAgentHarness):
+    model_limits = {}
+    compaction = None
+
     # The public runtime image stages the exact beta used by the foundation smoke.
     def _bin(self):
         return "/opt/uldir/prime/prime-agent"
@@ -24,11 +27,14 @@ class UldirPrimeAgentHarness(PrimeAgentHarness):
         config = await super().prepare_acp(ctx, trace, runtime, endpoint, secret, mcp_urls, data)
         # HF uses slashes for model namespaces. The parent splits at that slash
         # as if it were a provider name. Keep the entire served LoRA alias.
-        model = {"id": ctx.model, "input": ["text"], "reasoning": True}
+        model = {"id": ctx.model, "input": ["text"], "reasoning": True, **self.model_limits}
         provider = {"api": "openai-completions", "baseUrl": endpoint.rstrip("/"),
                     "apiKey": KEY_VAR, "models": [model]}
         await runtime.write(f"{self._root(trace)}/agent/models.json",
                             json.dumps({"providers": {"uldir": provider}}).encode())
+        if self.compaction:
+            await runtime.write(f"{self._root(trace)}/agent/settings.json",
+                                json.dumps({"compaction": self.compaction}).encode())
         for flag, value in (("--provider", "uldir"), ("--model", ctx.model)):
             config.command[config.command.index(flag) + 1] = value
         return config

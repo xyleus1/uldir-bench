@@ -20,10 +20,14 @@ jobs:
           uv pip install --no-deps -e . -e environments/uldir -e upstream/prime-rl -e upstream/prime-rl/packages/prime-rl-configs -e upstream/prime-rl/deps/renderers
           uv pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
           uv pip install --prerelease=allow triton==3.9.0 flash-linear-attention==0.6.0 beartype jaxtyping numpy datasets transformers==5.20.2 prime-pydantic-config 'prime-runs[train]' pyzmq msgspec msgpack loguru rich pyzstd pybase64 setproctitle uvloop wandb aiohttp aiolimiter tenacity psutil prometheus-client pillow tiktoken openai-harmony tokenizers safetensors
-      - name: Check sampled-token credit and a native IPO optimization step
+      - name: Resolve both fleet sizes and check sampled-token credit in Prime RL
         env:
           TORCH_DEVICE_BACKEND_AUTOLOAD: '0'
-        run: .venv/bin/python -m unittest discover -s tests -p 'test_training_native.py' -k PinnedTrainer -v
+        run: |
+          .venv/bin/python -m uldir train --scale test --dry-run
+          .venv/bin/python -m uldir train --scale real --dry-run
+          .venv/bin/python -m unittest discover -s tests -p 'test_raid_training.py' -v
+          .venv/bin/python -m unittest discover -s tests -p 'test_training_native.py' -k PinnedTrainer -v
   realm:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -36,7 +40,7 @@ jobs:
           c++ -std=c++17 -I"$RUNNER_TEMP/realm/src/server/scripts/Zandalar/Uldir" world/check_relay.cpp -o "$RUNNER_TEMP/check-relay"
           "$RUNNER_TEMP/check-relay"
           python -m unittest discover -s tests -p 'test_world*.py' -v
-          python world/check_topology.py "$RUNNER_TEMP/realm" --count 24
+          python world/check_topology.py "$RUNNER_TEMP/realm" --scale real
       - name: Compile the three changed HavenCore translation units
         env:
           ULDIR_PRIVATE: /tmp/unused-uldir-game-data

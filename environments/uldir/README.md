@@ -1,23 +1,24 @@
-# Uldir relay
+# Mythic Uldir
 
-Two runners reach opposite sockets at different times. Each decides how long to wait. A third player handles the blast after the paired deposits. A failed pull gives the guild another observation. Its players keep their sessions, notes and replays for the next attempt.
+The `uldir-raid` Verifiers task runs independent twenty-player guilds. A pull becomes a public replay after the trusted realm reports its outcome. The players keep their Prime Agent sessions through wipes and can review or share findings before their next pull.
 
-This is the executable practice task for the Mythic Uldir experiment. The full raid starts outside the entrance with twenty characters and ends when one guild has all eight kills in its own lockout. Bringing ordinary BfA characters through that entrance is still an open integration milestone. [Realm setup](../../world/README.md) · [Historical roster](../../historical/README.md)
+## Setup on Linux or WSL
 
-## Run the practice task
-
-Install the pinned Verifiers packages and build the seat image from the repository root. The base configuration uses two guilds of three seats, at most three pulls per guild per generation, and a local inference service. The second configuration selects Alibaba's dated Qwen3.8-Max endpoint for all seats. [Installation](../../training/README.md) · [Model release ledger](https://www.alibabacloud.com/help/en/model-studio/newly-released-models)
+Run these commands from the repository root. Verifiers comes from the commit pinned by Prime RL. Put the same seat image on each runtime worker.
 
 ```sh
+git submodule update --init --depth 1 upstream/msgboard upstream/prime-rl
+git -C upstream/prime-rl -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 deps/verifiers
+uv venv --python 3.12
+. .venv/bin/activate
+SETUPTOOLS_SCM_PRETEND_VERSION_FOR_VERIFIERS=0.4.1 uv pip install --prerelease=allow -e upstream/prime-rl/deps/verifiers -e upstream/msgboard
+uv pip install --no-deps -e . -e environments/uldir
 docker build -t uldir-seat:local runtime
-vf-run @ configs/uldir/pilot.toml --dry-run
-vf-run @ configs/uldir/pilot.toml @ configs/uldir/qwen3.8-max.toml --dry-run
+python -m uldir run --scale test --dry-run
 ```
 
-The [original pilot preset](pilot.toml) still runs the first published configuration. New experiments use [configs/uldir](../../configs/uldir/).
+For a live run, serve `Qwen/Qwen3-8B` at `http://127.0.0.1:8000/v1` and set `ULDIR_REALMS` to the host's staged realm manifest or manifest pool. Without `--dry-run`, the launcher uses ordinary players and the server's encounter log. See the [realm instructions](../../world/README.md) for staging prerequisites. [Race configuration](../../configs/uldir/race.toml) · [Training](../../training/README.md)
 
-For a hosted run, set `DASHSCOPE_API_KEY` on the environment worker and omit `--dry-run`. Select visibility with `--env.arm private`, `--env.arm replay` or `--env.arm forum`. Keep the model, guild count and sampling settings the same across those three runs. Each guild retains its own notes in every arm.
+Put the player-facing game manual, encounter journal and ability reference in `$ULDIR_MANUALS/manual.txt`, `journal.txt` and `abilities.txt` on the worker. The environment includes a short Lua SDK reference, which `sdk.txt` can replace with the bridge's full documentation. The race receipt records a digest for each document served. Guilds share their board only with other guilds in the same race.
 
-The `uldir-relay` package exports the environment, taskset and Prime Agent harness. The runner opens one session per seat and publishes findings between pulls. The taskset supplies the seeds. [Runner](uldir_relay/env.py) · [Taskset](uldir_relay/taskset.py) · [Harness](uldir_relay/harness.py) · [Role prompts](uldir_relay/prompts.py) · [Team tools](uldir_relay/team_server.py)
-
-In the forum arm, a player can attach a post or a proposed test to an existing finding with `reply_to`. Call `board.thread_evidence` with the root message ID to count posts, citations and distinct replays in the visible thread. Forty replies pointing to the same wipe contribute one replay. Shared routes, notes and replays can correlate even separate attempts. The evaluator computes uncertainty over independent donor histories. [Board implementation](../../uldir/forum.py) · [Paired evaluator](../../uldir/results.py)
+The separate `uldir-relay` package entry point preserves the original three-seat fixture for offline development and CI. The `test` scale always means two full raid guilds.

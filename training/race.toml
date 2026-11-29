@@ -1,0 +1,67 @@
+# Run on the pinned prime-rl checkout with the Uldir packages installed.
+# Each rollout leases one fresh race. Choose scale with python -m uldir train --scale test|real.
+max_steps = 8
+seq_len = 16384
+
+[model]
+name = "Qwen/Qwen3-8B"
+
+[deployment]
+num_train_gpus = 1
+num_infer_gpus = 1
+
+[trainer.model.lora]
+rank = 32
+alpha = 32
+
+[trainer.optim]
+lr = 0.00001
+
+[trainer.loss]
+type = "ipo"
+eps = 0.3
+
+[weight_broadcast]
+type = "filesystem"
+
+[ckpt]
+interval = 1
+keep_last = 2
+
+[orchestrator]
+batch_size = 2
+max_staleness = 0
+
+[orchestrator.concurrency]
+max_inflight = 2
+
+[orchestrator.renderer]
+name = "prime-qwen3"
+
+[orchestrator.train]
+group_size = 2
+
+[orchestrator.train.algo]
+type = "grpo"
+length_weighted_baseline = false
+loss_aggregation = "token"
+
+[orchestrator.train.sampling]
+max_completion_tokens = 512
+
+[[orchestrator.train.source]]
+name = "mythic-uldir"
+# Run one race at a time. GRPO groups two independent results at the same fleet size.
+serve.pool.type = "static"
+serve.pool.num_workers = 1
+serve.max_concurrent = 1
+env.taskset.id = "uldir-raid"
+env.raider.harness.id = "uldir-raid"
+env.raider.runtime.type = "docker"
+env.raider.runtime.image = "uldir-seat:local"
+env.raider.runtime.allow = []
+
+[inference.vllm]
+max_model_len = 16384
+enable_lora = true
+max_lora_rank = 32

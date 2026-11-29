@@ -58,12 +58,13 @@ Wait for the world-initialized message and complete a login and instance handoff
 
 Record the built image ID, MySQL image digest, patch hash and private input hashes together at staging. The upstream Docker recipe uses distribution tags, which may resolve differently on a later build. The hashes can identify a fixture without publishing its contents.
 
-## Start 24 staged guilds
+## Start the staged guilds
 
-First render all 24 merged Compose configurations. This requires the HavenCore checkout and Compose CLI. It reads no private data and creates no containers. It checks every volume name, the namespace shared by each guild's login and world servers, and the absence of host ports and fixed container names.
+Render the Compose configurations for the selected race size. This requires the HavenCore checkout and Compose CLI. It reads no private data and creates no containers. It checks every volume name, the namespace shared by each guild's login and world servers, and the absence of host ports and fixed container names.
 
 ```sh
-python3 world/check_topology.py "$CORE_BUILD"
+export SCALE=test  # use real for a hundred guilds
+python3 -m world.check_topology "$CORE_BUILD" --scale "$SCALE"
 ```
 
 After validating **each guild's opening save** by logging in and inspecting the roster, equipment, lockout and location, record its SHA-256 in that guild's existing database volume. Set `OPENING_SHA256` to the digest of the validated common starting fixture.
@@ -79,7 +80,7 @@ For a fleet already staged this way, the following Linux shell checks every proj
 set -e
 export CORE_BUILD WORLD OPENING_SHA256
 printf '%s\n' "${OPENING_SHA256:?set the validated digest}" | grep -Eq '^[0-9a-f]{64}$'
-projects=$(printf 'uldir-g%02d\n' $(seq 1 24))
+projects=$(python3 -m world.check_topology "$CORE_BUILD" --scale "$SCALE" --names-only)
 for GUILD in $projects; do
     for service in mysql worldserver bnetserver; do
         [ -n "$(realm ps -aq "$service")" ] || { echo "$GUILD missing $service" >&2; exit 1; }
@@ -105,11 +106,30 @@ printf '%s\n' "$projects" | xargs -r -P 2 -n 1 sh -ec '
 ' _
 ```
 
-The first and last projects own `uldir-g01_mysql_data` and `uldir-g24_mysql_data`. Their networks are `uldir-g01_default` and `uldir-g24_default`. Each project also has distinct config and judge-log volumes. A running process still needs the login and map-entry checks below before a guild is admitted to a race.
+The first project owns `uldir-g01_mysql_data` and the network `uldir-g01_default`. The test fleet has two such projects and the real fleet has one hundred. Each project also has distinct config and judge-log volumes. A running process still needs the login and map-entry checks below before a guild is admitted to a race.
 
 ## Connect the SDK
 
 The trusted BfA client bridge joins the worldserver network namespace. From there, `127.0.0.1` reaches Battle.net at TCP 1119, login REST at 8081, the realm at 8085, and the separate in-instance connection at 8086. In the staged database point the realm's advertised address and local address to loopback for that layout. Use ordinary player accounts provisioned in the starting dump. Expose only the bridge's player API to the model workers. A successful TCP probe checks routing. A bridge acceptance run must authenticate, select the intended character, enter map 1861 on difficulty 16, observe one spellcast, and reconnect to the same character and lockout. LEEROY's Wrath protocol cannot perform that BfA login. [Upstream connection details](https://github.com/HavenWoW/BFA-HavenCore/blob/4f48340b9b0c2db96ba21e5297d8dd342da1a1b8/docker/README.md#8-creating-an-account-and-connecting-the-game-client)
+
+Set `ULDIR_REALMS` on the Verifiers worker to a private JSON file like this, using the actual SHA-256 of the validated entrance save and its fresh realm logs. A guild endpoint serves all twenty Method characters by name. For a daemon per character, replace the guild's `rpc_url` with `players`, a list of `{"character": "...", "rpc_url": "..."}` in opening roster order.
+
+```json
+{
+  "build": 35662,
+  "opening_snapshot": "<64 lower-case hex digits from the entrance save>",
+  "guilds": {
+    "guild-0": {"realm_log": "/srv/race/g01/UldirEvents.log", "rpc_url": "http://g01:8780/rpc"},
+    "guild-1": {"realm_log": "/srv/race/g02/UldirEvents.log", "rpc_url": "http://g02:8780/rpc"}
+  }
+}
+```
+
+The BfA daemon is an outstanding deployment dependency. It must serve LEEROY-compatible `script.eval` and `events.query` for authenticated, character-scoped sessions. An invalid player script can return JSON-RPC error `-32010` with a player-facing explanation. The host also calls `race.identity` with `{"char": "<name>"}` before the clock starts. Its result supplies `character`, `guild`, `build`, `opening_snapshot`, `in_world`, `account_security`, `map`, `difficulty` and `at_entrance`. Derive these from the live character session and trusted realm staging, including ordinary account access (0), Zandalar (1642), Mythic (16), and a verified entrance position. Keep the operator network, paths and staging checks private. [Host bridge](../uldir/realm_bridge.py) · [Opening roster](../historical/README.md)
+
+Each independent race needs freshly restored realms. Point `ULDIR_REALMS` at a directory of these manifests to lease a pool across concurrent workers. Workers must see the same private logs and their adjacent `.uldir-lease` files on a filesystem supporting exclusive creation. A pool used for gameplay stays claimed. After a worker crash, check that the old job has stopped and restore the entrance save and fresh log before clearing its marker.
+
+The native log marks both pull boundaries with `unix_ms`. Keep HavenCore's synchronous logging (`Log.Async.Enable = 0`) and synchronize clocks across game hosts and player daemons. The recorder queries each player's ordered event stream and converts public combat and position events into milliseconds from pull start. Private chat, code and host logs stay outside the replay. At the winning kill's timestamp the scorer checks every guild's journal against credited progress. A script that started a fresh boss during review, or a delayed start or finish that changed the scoreboard, invalidates the measurement. [LEEROY event stream](https://github.com/pthm/leeroy/blob/e3d7b70c3e14e65fafc5fa02c6f8e7a8d8a46d90/azsdk/script/events.go)
 
 ## Validate the patched encounter
 

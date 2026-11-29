@@ -17,3 +17,8 @@ allow-direct-references = true
 [tool.hatch.build.targets.wheel]
 packages = ["uldir", "training"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"configs/uldir/race.toml" = "uldir/race.toml"
+"wow.py" = "wow.py"
+"historical/opening.jsonl" = "uldir/data/opening.jsonl"
+

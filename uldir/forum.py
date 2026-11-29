@@ -21,6 +21,7 @@ from msgboard.config import DB_NAME, OPERATOR_TOKEN_FILE
 from msgboard.local import ThreadedServer
 
 from .relay import RelayResult
+from .replays import read_clip, store_clip
 
 
 def _pack(data):
@@ -336,14 +337,30 @@ class RaceArchive:
 
     def finish(self, generation, guild, pull, result: RelayResult):
         """Publish one trusted terminal result. Reusing the pull with a different body conflicts."""
+        return self._finish(generation, guild, pull, {
+            "checkpoint": result.checkpoint, "cleared": result.cleared, "events": list(result.events)})
+
+    def finish_raid_pull(self, generation, guild, pull, *, boss, instance, killed, checkpoint, events):
+        """Only completed server-observed pulls receive a publicly readable clip."""
+        clip = store_clip(self.path, events)
+        return self._finish(generation, guild, pull, {
+            **clip, "boss": boss, "instance": instance, "killed": killed,
+            "checkpoint": checkpoint, "cleared": checkpoint == 8})
+
+    def replay_clip(self, generation, guild, replay_id, *, start_ms=0, after=-1, limit=32):
+        receipt = self.replay(generation, guild, replay_id)
+        if "clip_id" not in receipt:
+            raise ValueError("this replay has no raid clip")
+        return read_clip(self.path, receipt, start_ms, after, limit)
+
+    def _finish(self, generation, guild, pull, outcome):
         with self._lock:
             self._generation(generation, writing=True)
             owner = self._owner(generation, guild)
             tag = self._pull_tag(generation, guild, pull)
             start = self._pull_record(self._starts, tag)
             record = {"kind": "replay", "generation": generation, "guild": guild, "pull": pull,
-                      "checkpoint": result.checkpoint, "cleared": result.cleared,
-                      "events": list(result.events), "_owner": owner, "_pull": tag}
+                      **outcome, "_owner": owner, "_pull": tag}
             if start:
                 record.update(start_id=start["id"], test_id=start["test_id"])
             msg = self._message(self._replays, record, str(pull))
