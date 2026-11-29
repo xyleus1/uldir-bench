@@ -1,0 +1,12 @@
+[submodule "upstream/leeroy"]
+	path = upstream/leeroy
+	url = https://github.com/pthm/leeroy.git
+[submodule "upstream/msgboard"]
+	path = upstream/msgboard
+	url = https://github.com/huggingface/msgboard.git
+[submodule "upstream/prime-rl"]
+	path = upstream/prime-rl
+	url = https://github.com/PrimeIntellect-ai/prime-rl.git
+[submodule "upstream/havencore"]
+	path = upstream/havencore
+	url = https://github.com/HavenWoW/BFA-HavenCore.git

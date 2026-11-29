@@ -1,0 +1,310 @@
+diff --git a/src/server/game/Instances/InstanceScript.cpp b/src/server/game/Instances/InstanceScript.cpp
+index b155b9d..2e796a4 100644
+--- a/src/server/game/Instances/InstanceScript.cpp
++++ b/src/server/game/Instances/InstanceScript.cpp
+@@ -612,7 +612,8 @@ void InstanceScript::ReadSaveDataBossStates(std::istringstream& data)
+     for (std::vector<BossInfo>::iterator i = bosses.begin(); i != bosses.end(); ++i, ++bossId)
+     {
+         uint32 buff;
+-        data >> buff;
++        if (!(data >> buff))
++            break; // Older saves can have fewer boss slots.
+         if (buff == IN_PROGRESS || buff == FAIL || buff == SPECIAL)
+             buff = NOT_STARTED;
+ 
+diff --git a/src/server/scripts/Zandalar/Uldir/boss_ghuun.cpp b/src/server/scripts/Zandalar/Uldir/boss_ghuun.cpp
+index e567a25..ddffde7 100644
+--- a/src/server/scripts/Zandalar/Uldir/boss_ghuun.cpp
++++ b/src/server/scripts/Zandalar/Uldir/boss_ghuun.cpp
+@@ -17,6 +17,10 @@
+ #include "AreaTrigger.h"
+ #include "AreaTriggerAI.h"
+ #include "InstanceScript.h"
++#include "GameObject.h"
++#include "GameObjectAI.h"
++#include "GameTime.h"
++#include "Log.h"
+ #include "Map.h"
+ #include "MotionMaster.h"
+ #include "ObjectAccessor.h"
+@@ -27,6 +31,7 @@
+ #include "SpellScript.h"
+ #include "TemporarySummon.h"
+ #include "uldir.h"
++#include "matrix_window.h"
+ 
+ enum Spells
+ {
+@@ -131,7 +136,10 @@ enum Actions
+ {
+     ACTION_POWER_MATRIX,
+     ACTION_INIT_REORIGINATION_BLAST,
+-    ACTION_INIT_PHASE_TWO
++    ACTION_INIT_PHASE_TWO,
++    ACTION_MATRIX_RESET,
++    ACTION_MATRIX_LEFT,
++    ACTION_MATRIX_RIGHT
+ };
+ 
+ enum Misc
+@@ -180,7 +188,11 @@ private:
+             events.ScheduleEvent(EVENT_BLIGHTSPREADER_TENDRIL, 28s);
+         DoCastSelf(SPELL_PERIODIC_ENERGY_GAIN);
+         if (Creature* reoriginationDrive = me->FindNearestCreature(NPC_REORIGINATION_DRIVE, 150.0f, true))
++        {
++            if (IsMythic())
++                reoriginationDrive->AI()->DoAction(ACTION_MATRIX_RESET);
+             instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, reoriginationDrive);
++        }
+         if (Creature* darkYoung = me->FindNearestCreature(NPC_DARK_YOUNG, 150.0f, true))
+         {            
+             if (darkYoung->isDead())  
+@@ -364,10 +376,8 @@ private:
+         CleanEncounter(instance, me);
+     }
+ 
+-    void JustDied(Unit* /*killer*/) override
+-    {
+-        _JustDied();
+-    }
++    // Only the mobile body can award the encounter kill.
++    void JustDied(Unit* /*killer*/) override { }
+ };
+ 
+ //134107
+@@ -380,8 +390,9 @@ struct npc_power_matrix : ScriptedAI
+         me->RemoveNpcFlag(UNIT_NPC_FLAG_SPELLCLICK);
+         clicker->CastSpell(clicker, SPELL_POWER_MATRIX_COLLECT);
+         me->RemoveAura(SPELL_POWER_MATRIX_COSMETICS);       
+-        if (Creature* reoriginationDerive = me->FindNearestCreature(NPC_REORIGINATION_DRIVE, 150.0f, true))
+-            reoriginationDerive->ModifyPower(POWER_ENERGY, +34);
++        if (!IsMythic())
++            if (Creature* drive = me->FindNearestCreature(NPC_REORIGINATION_DRIVE, 150.0f, true))
++                drive->ModifyPower(POWER_ENERGY, 34);
+ 
+         if (IsMythic())
+             me->SummonCreature(NPC_MATRIX_SURGE, me->GetPosition(), TEMPSUMMON_MANUAL_DESPAWN);
+@@ -587,9 +598,11 @@ class spell_power_matrix_cast : public SpellScript
+                 }
+             else
+             {
+-                Creature* power_matrix = caster->FindNearestCreature(NPC_POWER_MATRIX, 100.0f);
+-                power_matrix->RemoveAura(SPELL_POWER_MATRIX_COSMETICS);
+-                power_matrix->RemoveNpcFlag(UNIT_NPC_FLAG_SPELLCLICK);
++                if (Creature* matrix = caster->FindNearestCreature(NPC_POWER_MATRIX, 100.0f))
++                {
++                    matrix->RemoveAura(SPELL_POWER_MATRIX_COSMETICS);
++                    matrix->RemoveNpcFlag(UNIT_NPC_FLAG_SPELLCLICK);
++                }
+             }
+         }
+     }
+@@ -692,11 +705,32 @@ struct npc_reorigination_drive : public ScriptedAI
+ 
+ private: 
+     bool reorigination_blast;
++    MatrixWindow relay;
++
++    void DoAction(int32 action) override
++    {
++        if (action == ACTION_MATRIX_RESET)
++        {
++            relay = {};
++            me->SetPower(POWER_ENERGY, 0);
++            return;
++        }
++        if (action != ACTION_MATRIX_LEFT && action != ACTION_MATRIX_RIGHT)
++            return;
++
++        uint32 now = GameTime::GetGameTimeMS();
++        bool paired = relay.Deposit(action, now);
++        if (paired)
++            me->ModifyPower(POWER_ENERGY, 35);
++        TC_LOG_INFO("server.uldir", "ULDIR_RELAY {\"v\":1,\"instance\":%u,\"map\":1861,\"difficulty\":16,\"side\":\"%s\",\"charge\":%u,\"tick_ms\":%u}",
++            me->GetMap()->GetInstanceId(), action == ACTION_MATRIX_LEFT ? "left" : "right", paired ? 1u : 0u, now);
++    }
+ 
+     void Reset() override
+     {
+         ScriptedAI::Reset();
+         reorigination_blast = false;
++        relay = {};
+         me->SetPowerType(POWER_ENERGY);
+         me->SetPower(POWER_ENERGY, 0);
+         me->SetMaxPower(POWER_ENERGY, 100);
+@@ -823,7 +857,7 @@ enum GhuunNonStatic
+ //163405 non-static ghuun
+ struct boss_ghuun_non_static : public BossAI
+ {
+-    boss_ghuun_non_static(Creature* creature) : BossAI(creature, DATA_GHUUN_FINAL) 
++    boss_ghuun_non_static(Creature* creature) : BossAI(creature, DATA_GHUUN)
+     { 
+         me->SetVisible(false);
+         me->SetFaction(35);
+@@ -1172,8 +1206,35 @@ private:
+     }
+ };
+ 
++// Bind only the two verified socket spawns in the world database.
++template<int32 Side> struct uldir_matrix_socket : GameObjectAI
++{
++    explicit uldir_matrix_socket(GameObject* socket) : GameObjectAI(socket) { }
++
++    bool GossipHello(Player* player, bool reportUse) override
++    {
++        InstanceScript* raid = go->GetInstanceScript();
++        if (!raid || go->GetMapId() != 1861 || go->GetMap()->GetDifficultyID() != DIFFICULTY_MYTHIC_RAID)
++            return false;
++        if (reportUse || !player->IsAlive() || !player->HasAura(SPELL_POWER_MATRIX)
++            || raid->GetBossState(DATA_GHUUN) != IN_PROGRESS
++            || !go->IsWithinDistInMap(player, go->GetInteractionDistance()))
++            return true;
++        if (Creature* drive = go->FindNearestCreature(NPC_REORIGINATION_DRIVE, 150.0f, true))
++        {
++            player->RemoveAurasDueToSpell(SPELL_POWER_MATRIX);
++            drive->AI()->DoAction(Side);
++        }
++        return true;
++    }
++};
++using go_uldir_matrix_left = uldir_matrix_socket<ACTION_MATRIX_LEFT>;
++using go_uldir_matrix_right = uldir_matrix_socket<ACTION_MATRIX_RIGHT>;
++
+ void AddSC_boss_ghuun()
+ {
++    RegisterGameObjectAI(go_uldir_matrix_left);
++    RegisterGameObjectAI(go_uldir_matrix_right);
+     RegisterCreatureAI(boss_ghuun);
+     RegisterCreatureAI(npc_amorphous_cyst);
+     RegisterCreatureAI(npc_cyclopean_terror);
+diff --git a/src/server/scripts/Zandalar/Uldir/instance_uldir.cpp b/src/server/scripts/Zandalar/Uldir/instance_uldir.cpp
+index 941a31d..1b30bc4 100644
+--- a/src/server/scripts/Zandalar/Uldir/instance_uldir.cpp
++++ b/src/server/scripts/Zandalar/Uldir/instance_uldir.cpp
+@@ -20,19 +20,24 @@
+ #include "InstanceScript.h"
+ #include "GameObject.h"
+ #include "GameObjectAI.h"
++#include "GameTime.h"
++#include "Log.h"
++#include "Map.h"
+ #include "ObjectMgr.h"
+ #include "uldir.h"
+ 
+ DoorData const doorData[] =
+ {
+-    { GO_MYTHRAX_DOOR, DATA_MYTHRAX, DOOR_TYPE_PASSAGE , BOUNDARY_NONE },
++    { GO_MYTHRAX_DOOR, DATA_MYTHRAX, DOOR_TYPE_PASSAGE, BOUNDARY_NONE },
++    {}
+ };
+ 
+ struct instance_uldir : public InstanceScript
+ {
+     instance_uldir(InstanceMap* map) : InstanceScript(map)
+     {    
+-        SetBossNumber(EncounterCount);
++        static_assert(DATA_GHUUN == EncounterCount, "Uldir lockout uses one-based boss ids");
++        SetBossNumber(EncounterCount + 1);
+     }
+ 
+     void Initialize() override
+@@ -40,14 +45,28 @@ struct instance_uldir : public InstanceScript
+         LoadDoorData(doorData);
+     }
+ 
+-    void OnGameObjectCreate(GameObject* go) override
++    bool SetBossState(uint32 id, EncounterState state) override
+     {
+-        switch (go->GetEntry())
++        if (!InstanceScript::SetBossState(id, state))
++            return false;
++
++        if (instance->GetDifficultyID() != DIFFICULTY_MYTHIC_RAID || !id || id > EncounterCount)
++            return true;
++
++        static char const* const names[] = { "", "taloc", "mother", "fetid_devourer",
++            "zekvoz", "vectis", "zul", "mythrax", "ghuun" };
++        char const* label;
++        switch (state)
+         {
+-        case GO_MYTHRAX_DOOR:
+-            go->SetGoState(GO_STATE_READY);
+-            break;
++            case IN_PROGRESS: label = "in_progress"; break;
++            case FAIL:        label = "fail"; break;
++            case DONE:        label = "done"; break;
++            case NOT_STARTED: label = "not_started"; break;
++            default:          return true;
+         }
++        TC_LOG_INFO("server.uldir", "ULDIR_EVENT {\"v\":1,\"instance\":%u,\"map\":1861,\"difficulty\":16,\"boss\":\"%s\",\"state\":\"%s\",\"tick_ms\":%u}",
++            instance->GetInstanceId(), names[id], label, GameTime::GetGameTimeMS());
++        return true;
+     }
+ };
+ 
+diff --git a/src/server/scripts/Zandalar/Uldir/matrix_window.h b/src/server/scripts/Zandalar/Uldir/matrix_window.h
+new file mode 100755
+index 0000000..11ce9c1
+--- /dev/null
++++ b/src/server/scripts/Zandalar/Uldir/matrix_window.h
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <cstdint>
++
++struct MatrixWindow
++{
++    bool Deposit(int side, std::uint32_t tick)
++    {
++        bool timely = sidePending && tick - firstTick <= 3000;
++        if (sidePending && side != sidePending)
++        {
++            sidePending = 0;
++            return timely;
++        }
++        if (!timely)
++        {
++            sidePending = side;
++            firstTick = tick;
++        }
++        return false;
++    }
++
++private:
++    int sidePending = 0;
++    std::uint32_t firstTick = 0;
++};
+diff --git a/src/server/scripts/Zandalar/Uldir/uldir.h b/src/server/scripts/Zandalar/Uldir/uldir.h
+index 3475562..5d1cee1 100644
+--- a/src/server/scripts/Zandalar/Uldir/uldir.h
++++ b/src/server/scripts/Zandalar/Uldir/uldir.h
+@@ -28,8 +28,7 @@ enum EncounterData
+     DATA_VECTIS,
+     DATA_ZUL,
+     DATA_MYTHRAX,
+-    DATA_GHUUN,
+-    DATA_GHUUN_FINAL
++    DATA_GHUUN
+ };
+ 
+ enum CreatureIds
+diff --git a/src/server/worldserver/worldserver.conf.dist b/src/server/worldserver/worldserver.conf.dist
+index d026b29..e643739 100644
+--- a/src/server/worldserver/worldserver.conf.dist
++++ b/src/server/worldserver/worldserver.conf.dist
+@@ -4054,6 +4054,7 @@ BlackMarket.UpdatePeriod = 24
+ 
+ Appender.Console=1,1,2,1 1 9 10 3 8
+ Appender.Server=2,1,2,Server.log,w
++Appender.UldirEvents=2,3,0,UldirEvents.log,a
+ Appender.Errors=2,5,0,Errors.log,w
+ #Appender.GM=2,2,15,gm/gm_%s.log
+ 
+@@ -4078,6 +4079,7 @@ Appender.Errors=2,5,0,Errors.log,w
+ 
+ Logger.root           =5,Console Server Errors
+ Logger.server         =3,Console Server Errors
++Logger.server.uldir =3,Console UldirEvents
+ #Logger.commands.gm    =3,Console Server GM
+ Logger.commands.gm    =3,Console Server
+ Logger.commands.ra    =3,Console Server

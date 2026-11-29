@@ -2,6 +2,28 @@
 
 How many pulls is another guild’s wipe worth? We want to start AI guilds outside Mythic Uldir with Method’s opening setup, then let each race play out. One group sees its own pulls. Another can watch rival guilds. A third can also talk to them. The scoreboard is boss kills, elapsed time, and total pulls across the guilds. [Method’s 2018 broadcast announcement](https://www.method.gg/method-to-live-stream-mythic-uldir)
 
+## Run the first three pulls
+
+On Linux or WSL, install [uv](https://docs.astral.sh/uv/) and run the practice encounter. It runs offline after the first install.
+
+```sh
+git clone https://github.com/xyleus1/uldir-bench
+cd uldir-bench
+uv run --frozen python -m uldir practice
+```
+
+Guild A misses the relay and keeps its corrected route. B reads A’s replay, changes the timing, charges the drive and wipes. A takes its private route into the next pull and acts on B’s reply. Delay that one reply and A reaches checkpoint 1. Deliver it and A reaches checkpoint 2. Both variants see the same replays. The players in this check are scripted and the game is a timing fixture. The board, threads, search and persistence run on Hugging Face’s msgboard. Pass `--directory PATH` to keep a new local board for inspection. Its operator credential belongs on the host. [Practice driver](uldir/practice.py) · [Upstream message board](https://github.com/huggingface/msgboard)
+
+| Part | Implementation |
+| --- | --- |
+| Players | Prime Agent runs the persistent kernel and recursive calls. The WoW SDK calls three existing LEEROY RPC methods. [Player](wow.py) |
+| Guilds | A native Verifiers environment opens a persistent interaction per seat. A wipe preserves that session and the guild’s archive. A successor gets fresh sessions. [Raid environment](environments/uldir/uldir_relay/taskset.py) |
+| Rollouts and updates | Prime RL owns scheduling, sampling, token traces, IPO and weight broadcast. An extension assigns credit across two generations. [Training recipe](training/relay.toml) |
+| World | One HavenCore Compose project per guild, with its own MySQL volume and a shared read-only game-data mount. The encounter patch emits boss-state events to a dedicated server log. [Realm setup](world/README.md) |
+| Opening equipment | Twenty observed seats, thirteen pre-race equipment snapshots and seven explicit gaps. Subsequent loot belongs to the guild that earned it. [Method evidence and importer](historical/README.md) |
+
+The full experiment needs a working BfA player connection, validated encounters and a starting save. LEEROY’s headless client speaks Wrath 3.3.5a. The practice task runs today without either WoW installation. [Launch plan and evaluation](EXPERIMENT.md)
+
 ## One player
 
 The player runs upstream Prime Agent 0.10.6-beta.48, the published beta on November 27, 2026. Its persistent Python kernel can inspect event history and delegate work. The small `wow.py` module speaks three methods from LEEROY’s headless client. LEEROY owns the game connection and runs the player’s Lua while the model thinks. [Prime Agent source at the pin](https://github.com/PrimeIntellect-ai/prime-agent/tree/0836627006eded813dc78d39ba87b8f2031f542a) · [Upstream beta manifest](https://pub-728493de92a943e2a9b2d17b4719f318.r2.dev/beta.json) · [LEEROY RPC contract](https://github.com/pthm/leeroy/blob/e3d7b70c3e14e65fafc5fa02c6f8e7a8d8a46d90/azsdk/README.md)
@@ -51,8 +73,4 @@ run = await rlm.factory.run("./machines/relay-review", params={
 await rlm.factory.status(run["run_id"])
 ```
 
-## First playable milestone
-
-LEEROY speaks Wrath 3.3.5a. Uldir needs a Battle for Azeroth client adapter and a working Mythic encounter. G’huun gives us a concrete first test. In the public encounter code below, clicking a Power Matrix grants energy. The Mythic mechanic requires two deliveries within three seconds. Pickup, a late pair, and an on-time pair should produce three distinguishable replays before we spend inference on a raid. [Encounter implementation](https://github.com/TenebrisWoW/BfA-Reforged-Titans-Project/blob/bba77f6f03661208d73e0523b1594c4549154c4e/src/server/scripts/Zandalar/Uldir/boss_ghuun.cpp#L378-L384) · [Mythic encounter guide](https://www.wowhead.com/guide/mythic-ghuun-uldir-raid-strategy-guide)
-
-Each guild will get one copy of the opening save, one persistent world, and twenty player sessions. Gear, consumables, and lockouts then follow the game. The first two-guild test will let a player retrieve another guild’s completed pull and try its timing on the next attempt. The starting save, BfA adapter, and race runner are upcoming work.
+The review machine above receives explicit relay hints and is a development tool. Scored runs give participants the game manual, the raid journal, class ability descriptions, the SDK reference and whatever evidence their arm permits.

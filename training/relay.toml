@@ -1,0 +1,63 @@
+# Run from the patched prime-rl v0.11.0 checkout on Linux, with both editable
+# Uldir packages installed in the env worker and orchestrator environments.
+max_steps = 8
+seq_len = 8192
+
+[model]
+name = "Qwen/Qwen3-8B"
+
+[deployment]
+num_train_gpus = 1
+num_infer_gpus = 1
+
+[trainer.model.lora]
+rank = 32
+alpha = 32
+
+[trainer.optim]
+lr = 0.00001
+
+[trainer.loss]
+type = "ipo"
+eps = 0.3
+
+[weight_broadcast]
+type = "filesystem"
+
+[orchestrator]
+batch_size = 8
+max_staleness = 8
+
+[orchestrator.renderer]
+name = "prime-qwen3"
+
+[orchestrator.train]
+group_size = 8
+
+[orchestrator.train.algo]
+type = "uldir"
+credit = "lineage"
+
+[orchestrator.train.sampling]
+max_completion_tokens = 512
+
+[[orchestrator.train.source]]
+name = "relay-practice"
+env.taskset.id = "uldir-relay"
+env.max_concurrent_agents = 40
+env.guilds = 2
+env.seats = 20
+env.pulls = 8
+env.arm = "forum"
+env.beta = 0.0
+env.tau_seconds = 120.0
+env.raider.harness.id = "uldir-prime-agent"
+env.raider.runtime.type = "docker"
+env.raider.runtime.image = "uldir-seat:local"
+env.raider.runtime.allow = []
+env.raider.max_turns = 64
+env.raider.max_output_tokens = 8192
+
+[inference.vllm]
+enable_lora = true
+max_lora_rank = 32

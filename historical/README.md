@@ -1,0 +1,9 @@
+# Method at the entrance
+
+[opening.jsonl](opening.jsonl) records the twenty characters visible during Method’s first Mythic Taloc kill. Method reported zero Taloc wipes. Read the raid frames from left to right, one row at a time. Nineteen characters also appear in Raider.IO’s opening kill record. Seat five reads “Gingi” on screen. The hunter Gingì, ID 9205267, appears on Method’s following Mythic MOTHER kill and its earlier Normal Taloc kill. That character-ID link is an inference. [Taloc frame](https://i.ytimg.com/vi/5J9Ne0pZ-eI/maxres2.jpg) · [Method’s video](https://www.youtube.com/watch?v=5J9Ne0pZ-eI) · [Method’s race log](https://www.method.gg/raidprogress/uldir) · [Raider.IO’s Mythic Taloc record](https://raider.io/api/v1/guilds/boss-kill?region=eu&realm=tarren-mill&guild=Method&raid=uldir&difficulty=mythic&boss=taloc)
+
+The importer checks all eight bosses on Normal, Heroic and Mythic. For each character it keeps one equipment observation, the latest with an item-set creation time before **September 12, 2018 at 00:00 UTC**. Thirteen characters have eligible sets dated September 6–11, covering 200 occupied combat slots. Ragerbrown, Lørgok, Nnogga, Revvez, Xirips, Acurielle and Pottermonk have none in these records.
+
+The first line gives the cutoff and the opening kill’s reported raid-average equipped item level of 362.552. Each seat gives its identity source and equipment observation, followed by that observation’s item rows. A missing snapshot is `null`. Modifiers preserve their archived order, including duplicates and unknown spell IDs. The archive establishes prior equipment. Exact gear at the door, talents, bags, consumables and reserves still need opening-pull evidence.
+
+From the repository root, run `python historical/import_opening.py --check` to compare the public records with the committed manifest. Omit `--check` to regenerate it. Internet access and Python 3.9+ are required. The checked-in evidence can be read offline.

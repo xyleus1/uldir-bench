@@ -1,0 +1,42 @@
+# Merge over HavenCore's docker-compose.yml with Compose >= 2.24.4.
+services:
+  mysql:
+    container_name: !reset null
+    ports: !reset []
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set a private hex password}
+    healthcheck:
+      # The image uses a socket-only mysqld while it creates the databases.
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysql --protocol=TCP -h 127.0.0.1 -uroot -D bfa_world -Nse 'SELECT 1' >/dev/null"]
+  db-import:
+    container_name: !reset null
+    volumes:
+      - type: bind
+        source: ${ULDIR_PRIVATE:?set an absolute private fixture path}/sql
+        target: /sql/base
+        read_only: true
+        bind: {create_host_path: false}
+  dev-builder:
+    container_name: !reset null
+  worldserver:
+    container_name: !reset null
+    image: ${ULDIR_CORE_IMAGE:-uldir-havencore:4f48340-local}
+    build:
+      args:
+        BUILD_JOBS: ${BUILD_JOBS:-2}
+    ports: !reset []
+    volumes:
+      - realm_logs:/opt/bfacore/bin/Logs
+      - type: bind
+        source: ${ULDIR_PRIVATE:?set an absolute private fixture path}/client-data
+        target: /opt/bfacore/bin/ClientData
+        read_only: true
+        bind: {create_host_path: false}
+  bnetserver:
+    container_name: !reset null
+    image: ${ULDIR_CORE_IMAGE:-uldir-havencore:4f48340-local}
+    ports: !reset []
+    network_mode: service:worldserver
+
+volumes:
+  realm_logs:

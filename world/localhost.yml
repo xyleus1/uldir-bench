@@ -1,0 +1,8 @@
+# Add only for a client running on the Docker host, one realm per host.
+services:
+  worldserver:
+    ports:
+      - 127.0.0.1:1119:1119
+      - 127.0.0.1:8081:8081
+      - 127.0.0.1:8085:8085
+      - 127.0.0.1:8086:8086

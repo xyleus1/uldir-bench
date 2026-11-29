@@ -1,0 +1,41 @@
+--- a/packages/prime-rl-configs/src/prime_rl/configs/algorithm.py
++++ b/packages/prime-rl-configs/src/prime_rl/configs/algorithm.py
+@@ -176,6 +176,11 @@
+         and their rewards, so they run on any env and the base does nothing;
+         override where the credit assignment encodes an env's episode structure.
+         Called once per train env after algorithm inheritance resolves."""
++
++
++class UldirAlgoConfig(BaseAlgoConfig):
++    type: Literal["uldir"] = "uldir"
++    credit: Literal["guild", "race", "lineage"] = "lineage"
+ 
+ 
+ class GRPOAlgoConfig(BaseAlgoConfig):
+@@ -377,6 +382,7 @@
+ 
+ AlgoConfig: TypeAlias = Annotated[
+     GRPOAlgoConfig
++    | UldirAlgoConfig
+     | EchoAlgoConfig
+     | MaxRLAlgoConfig
+     | RAEAlgoConfig
+--- a/src/prime_rl/orchestrator/algo/__init__.py
++++ b/src/prime_rl/orchestrator/algo/__init__.py
+@@ -22,6 +22,8 @@
+ 
+ from typing import TYPE_CHECKING
+ 
++from training.prime_algorithm import UldirAlgorithm
++
+ from prime_rl.orchestrator.algo.base import Algorithm
+ from prime_rl.orchestrator.algo.debug import DebugAlgorithm
+ from prime_rl.orchestrator.algo.echo import EchoAlgorithm
+@@ -41,6 +43,7 @@
+ # Runtime dispatch is keyed on ``algo.type`` — it names the algorithm, and
+ # each config class's defaults are its vetted parameterization.
+ ALGORITHM_CLASSES: dict[str, type[Algorithm]] = {
++    "uldir": UldirAlgorithm,
+     "grpo": GRPOAlgorithm,
+     "echo": EchoAlgorithm,
+     "max_rl": MaxRLAlgorithm,

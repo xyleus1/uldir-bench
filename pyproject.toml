@@ -1,0 +1,19 @@
+[project]
+name = "uldir-bench"
+version = "0.1.0"
+description = "Guild communication and learning across WoW raid attempts"
+requires-python = ">=3.11"
+dependencies = [
+    "msgboard @ git+https://github.com/huggingface/msgboard.git@c26dc4a6e733acd44d60b4fd780151f4faa1217c",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["uldir", "training"]
+

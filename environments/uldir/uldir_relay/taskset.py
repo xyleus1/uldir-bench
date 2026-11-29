@@ -1,0 +1,225 @@
+"""A native Verifiers environment, using the same adjudicator and archive as the CLI."""
+
+import asyncio
+from contextlib import AsyncExitStack
+from hashlib import file_digest
+from itertools import count
+import json
+from pathlib import Path
+from random import Random
+from tempfile import TemporaryDirectory
+from time import monotonic
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import Field
+import verifiers.v1 as vf
+
+from training.rewards import race_reward
+from uldir.forum import RaceArchive
+from uldir.relay import resolve_relay
+
+
+class RelayData(vf.TaskData):
+    seed: int = 0
+    replicate: int = 0
+    paired_eval: bool = False
+
+
+class RelayTask(vf.Task[RelayData]):
+    pass
+
+
+class RelayTasksetConfig(vf.TasksetConfig):
+    # One native evaluation rollout per explicitly enumerated seed/replicate.
+    # Training uses multiple independent stochastic rollouts per task instead.
+    paired_eval: bool = False
+    replicates_per_seed: int = Field(1, ge=1)
+
+
+class RelayTaskset(vf.Taskset[RelayTask, RelayTasksetConfig]):
+    INFINITE = True
+
+    def load(self):
+        for i in count():
+            seed, replicate = divmod(i, self.config.replicates_per_seed)
+            yield RelayTask(RelayData(name=f"relay-practice-{i}", prompt=None, seed=seed,
+                                      replicate=replicate, paired_eval=self.config.paired_eval))
+
+
+class RelayConfig(vf.EnvConfig):
+    raider: vf.AgentConfig = vf.AgentConfig(harness={"id": "null"})
+    guilds: int = Field(2, ge=1)
+    seats: int = Field(20, ge=3, le=20)
+    pulls: int = Field(8, ge=1)
+    arm: Literal["private", "replay", "forum"] = "private"
+    beta: Literal[0.0, 0.1] = 0.0
+    tau_seconds: float = Field(120.0, gt=0, allow_inf_nan=False)
+    donor_snapshot: Path | None = None
+    export_donors: Path | None = None
+
+
+def decision(text):
+    try:
+        action = json.loads(text)
+    except (ValueError, TypeError):
+        return {}
+    return action if isinstance(action, dict) else {}
+
+
+def deposit(action, ready):
+    delay = action.get("wait_ms")
+    return ready + delay if type(delay) is int and 0 <= delay <= 120_000 else None
+
+
+def player_task(task, guild, seat, agent_user):
+    role = ("left runner", "right runner", "blast handler")[seat] if seat < 3 else "raid adviser"
+    prompt = (
+        f"You are {guild}'s {role}, seat {seat}. Clear the relay practice encounter. "
+        "Each runner sees when their own socket becomes ready, in milliseconds since pull start. "
+        "Choose how long to wait after it becomes ready (0 to 120000 ms). "
+        "The blast handler can handle the blast. All seats can leave notes. "
+        'Return a JSON object using applicable fields: "wait_ms" (integer), "handle_blast" '
+        '(boolean), "note" (private guild note), "post" (public text when the forum is open), '
+        '"evidence" (visible replay IDs), or "request_test" (object with claim, change and prediction). '
+        'The left runner may set "try_test_next" to a visible test request ID for the next pull.'
+    )
+    return RelayTask(RelayData(idx=task.data.idx, prompt=None, system_prompt=prompt,
+                               seed=task.data.seed, agent_user=agent_user))
+
+
+class RelayEnv(vf.Env[RelayConfig]):
+    async def setup(self, agents):
+        if self.config.donor_snapshot is not None:
+            agents.raider.trainable = False
+
+    async def run(self, task, agents):
+        config = self.config
+        agent_user = "raider" if config.raider.runtime.type == "docker" else None
+        guilds = [f"guild-{i}" for i in range(config.guilds)]
+        guild_rewards = {guild: [] for guild in guilds}
+        race_rewards = []
+        completed = []
+        rows = []
+        donor_hash = donor_output = None
+        if config.donor_snapshot:
+            with config.donor_snapshot.open("rb") as source:
+                donor_hash = file_digest(source, "sha256").hexdigest()
+        with TemporaryDirectory(prefix="uldir-vf-") as work, RaceArchive(Path(work), config.arm,
+                                                                        donor=config.donor_snapshot) as archive:
+            generations = (archive.first_generation,) if donor_hash else (1, 2)
+            for generation in generations:
+                # All sessions and initial views exist before the timer starts.
+                async with AsyncExitStack() as sessions:
+                    roots = {}
+                    for guild in guilds:
+                        for seat in range(config.seats):
+                            start = agents.raider.interaction(player_task(task, guild, seat, agent_user))
+                            roots[guild, seat] = await sessions.enter_async_context(start)
+                    started = monotonic()
+                    clear_times = {}
+                    first_pulls = {}
+                    attempts = dict.fromkeys(guilds, 0)
+                    first_race_pull = None
+                    stopped = set()
+                    next_test = {}
+
+                    async def seat_action(guild, seat, view):
+                        if (guild, seat) in stopped:
+                            return {}
+                        reply = await roots[guild, seat].turn(view)
+                        if reply.terminated:
+                            stopped.add((guild, seat))
+                            return {}
+                        return decision(reply.last_reply)
+
+                    async def guild_pull(guild, view, ready):
+                        actions = await asyncio.gather(*(seat_action(guild, s, json.dumps({
+                            **view, "socket_ready_ms": ready[s] if s < 2 else None
+                        })) for s in range(config.seats)))
+                        result = resolve_relay(deposit(actions[0], ready[0]), deposit(actions[1], ready[1]),
+                                               handle_blast=actions[2].get("handle_blast") is True)
+                        return actions, result, monotonic() - started
+
+                    for pull in range(1, config.pulls + 1):
+                        active = [guild for guild in guilds if guild not in clear_times]
+                        if not active:
+                            break
+                        # Snapshot every guild before any result or note from this pull is visible.
+                        views = {g: {"pull": pull, "archive": archive.view(generation, g)} for g in active}
+                        for guild in active:
+                            archive.begin(generation, guild, pull, test_id=next_test.pop(guild, None))
+                        fixture_rng = Random(f"{task.data.seed}:{generation}:{pull}")
+                        ready = [fixture_rng.randrange(1000, 9001) for _ in range(2)]
+                        outcomes = await asyncio.gather(*(guild_pull(g, views[g], ready) for g in active))
+                        # The wave launched every active guild's pull before observing any result.
+                        if first_race_pull is None and any(result.cleared for _, result, _ in outcomes):
+                            first_race_pull = sum(attempts.values()) + len(active)
+                        for guild, (actions, result, elapsed) in zip(active, outcomes, strict=True):
+                            archive.finish(generation, guild, pull, result)
+                            attempts[guild] += 1
+                            if result.cleared:
+                                clear_times[guild] = elapsed
+                                first_pulls[guild] = pull
+                            visible = views[guild]["archive"]
+                            available = {r["replay_id"] for r in visible["private"] + visible["replays"]
+                                         if "replay_id" in r}
+                            eligible_tests = {r["id"] for r in visible["forum"] if r["kind"] == "test_request"}
+                            requested = actions[0].get("try_test_next")
+                            if type(requested) is int and requested in eligible_tests:
+                                next_test[guild] = requested
+                            for seat, action in enumerate(actions):
+                                key = f"p{pull}-s{seat}"
+                                note, post = action.get("note"), action.get("post")
+                                if isinstance(note, str) and note.strip():
+                                    archive.note(generation, guild, note[:512], key=key)
+                                if config.arm == "forum":
+                                    refs = action.get("evidence", [])
+                                    evidence = [v for v in refs if isinstance(v, str) and v in available] if isinstance(refs, list) else []
+                                    if isinstance(post, str) and post.strip():
+                                        archive.post(generation, guild, post[:512], key=key, evidence=evidence)
+                                    test = action.get("request_test")
+                                    if isinstance(test, dict) and all(isinstance(test.get(k), str) and test[k].strip()
+                                                                      for k in ("claim", "change", "prediction")):
+                                        archive.request_test(generation, guild, test["claim"][:512], test["change"][:512],
+                                                             test["prediction"][:512], key=key, evidence=evidence)
+                    elapsed = monotonic() - started
+                    for guild in guilds:
+                        guild_rewards[guild].append(race_reward(
+                            guild in clear_times, clear_times.get(guild, elapsed), config.tau_seconds, config.beta
+                        ))
+                    race_rewards.append(race_reward(bool(clear_times), min(clear_times.values(), default=elapsed),
+                                                    config.tau_seconds, config.beta))
+                    rows.append({"scenario": "relay-practice", "arm": config.arm, "seed": task.data.seed,
+                                 "generation": generation, "pull_budget": config.pulls * config.guilds,
+                                 "total_pulls": sum(attempts.values()),
+                                 "cleared": bool(clear_times), "first_clear_pull": first_race_pull,
+                                 "first_clear_seconds": min(clear_times.values(), default=None),
+                                 "guilds": {g: {"pulls": attempts[g], "first_clear_pull": first_pulls.get(g),
+                                               "first_clear_seconds": clear_times.get(g), "cleared": g in clear_times}
+                                            for g in guilds}})
+                for (guild, seat), interaction in roots.items():
+                    completed.append((interaction.trace, guild, generation, seat))
+                archive.seal(generation)
+                if config.export_donors and generation == 1 and donor_hash is None:
+                    config.export_donors.mkdir(parents=True, exist_ok=True)
+                    donor_output = config.export_donors / f"{uuid4().hex}.sqlite"
+                    archive.export_public(generation, donor_output)
+        condition = [task.data.name, config.arm, config.guilds, config.seats, config.pulls, config.beta, config.tau_seconds]
+        receipt = {"condition": condition, "guild_rewards": guild_rewards, "race_rewards": race_rewards,
+                   "rows": rows, "donor_hash": donor_hash, "exported_donor": str(donor_output) if donor_output else None}
+        for trace, guild, generation, seat in completed:
+            trace.info["uldir"] = {"guild": guild, "generation": generation, "seat": seat, "receipt": receipt}
+            trace.record_reward("guild", guild_rewards[guild][generations.index(generation)])
+
+    async def finalize(self, task, episode):
+        # Episode has no general info field in this pin. Store the two rows in each
+        # seat's host-written receipt, with a stable id across infrastructure retries.
+        for trace in episode.traces:
+            receipt = trace.info["uldir"]["receipt"]
+            for row in receipt["rows"]:
+                donor = receipt["donor_hash"]
+                replicate = f"{task.data.seed}/{task.data.replicate}" if donor else task.data.replicate
+                row.update(history_id=episode.id, lineage=donor or f"seed-{task.data.seed}",
+                           replicate=replicate if task.data.paired_eval else episode.id,
+                           model=trace.agent.config.model)
