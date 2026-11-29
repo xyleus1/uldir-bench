@@ -1,4 +1,4 @@
-# Apply after environments/uldir/pilot.toml with vf-run's second @ argument.
+# Apply after configs/uldir/pilot.toml with vf-run's second @ argument.
 model = "qwen3.8-max-2026-09-02"
 
 [client]

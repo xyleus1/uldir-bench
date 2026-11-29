@@ -1,0 +1,30 @@
+# vf-run @ configs/uldir/pilot.toml from a checkout with the environment installed.
+model = "Qwen/Qwen3-8B"
+num_rollouts = 1
+max_concurrent = 1
+output_dir = "outputs"
+
+[client]
+base_url = "http://127.0.0.1:8000/v1"
+
+[select]
+limit = 1
+
+[env]
+guilds = 2
+seats = 3
+pulls = 3
+arm = "forum"
+max_concurrent_agents = 6
+
+[env.taskset]
+id = "uldir-relay"
+paired_eval = true
+
+[env.raider.harness]
+id = "uldir-relay"
+
+[env.raider.runtime]
+type = "docker"
+image = "uldir-seat:local"
+allow = []

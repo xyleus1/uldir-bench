@@ -27,8 +27,8 @@ jobs:
           git -C upstream/prime-rl apply --check "$PWD/training/prime-rl-v0.11.0.patch"
       - name: Run the board, verifier and scoring checks
         run: |
-          .venv/bin/vf-run @ environments/uldir/pilot.toml --dry-run --output-dir "$RUNNER_TEMP/eval-config"
-          .venv/bin/vf-run @ environments/uldir/pilot.toml @ configs/uldir/qwen3.8-max.toml --dry-run --output-dir "$RUNNER_TEMP/max-config"
+          .venv/bin/vf-run @ configs/uldir/pilot.toml --dry-run --output-dir "$RUNNER_TEMP/eval-config"
+          .venv/bin/vf-run @ configs/uldir/pilot.toml @ configs/uldir/qwen3.8-max.toml --dry-run --output-dir "$RUNNER_TEMP/max-config"
           .venv/bin/python -m unittest discover -s tests -p 'test_*.py' -v
           uv run --isolated --frozen python -m uldir practice
       - name: Run the actual ACP seats through the Verifiers interceptor

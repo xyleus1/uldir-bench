@@ -86,7 +86,7 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
             port = runner.addresses[0][1]
             with tempfile.TemporaryDirectory() as output:
                 donors = Path(output) / "donors"
-                seat = ({"harness": {"id": "uldir-prime-agent"},
+                seat = ({"harness": {"id": "uldir-relay"},
                          "runtime": {"type": "docker", "image": "uldir-seat:local", "allow": []}}
                         if real_agent else {"harness": {"id": "null"}, "runtime": {"type": "subprocess"}})
                 config = RunnerConfig(

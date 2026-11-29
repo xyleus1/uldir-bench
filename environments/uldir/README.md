@@ -10,12 +10,14 @@ Install the pinned Verifiers packages and build the seat image from the reposito
 
 ```sh
 docker build -t uldir-seat:local runtime
-vf-run @ environments/uldir/pilot.toml --dry-run
-vf-run @ environments/uldir/pilot.toml @ configs/uldir/qwen3.8-max.toml --dry-run
+vf-run @ configs/uldir/pilot.toml --dry-run
+vf-run @ configs/uldir/pilot.toml @ configs/uldir/qwen3.8-max.toml --dry-run
 ```
+
+The [original pilot preset](pilot.toml) still runs the first published configuration. New experiments use [configs/uldir](../../configs/uldir/).
 
 For a hosted run, set `DASHSCOPE_API_KEY` on the environment worker and omit `--dry-run`. Select visibility with `--env.arm private`, `--env.arm replay` or `--env.arm forum`. Keep the model, guild count and sampling settings the same across those three runs. Each guild retains its own notes in every arm.
 
-Verifiers discovers `RelayTaskset` and `RelayEnv` from the installed `uldir-relay` package. The environment opens one Prime Agent interaction per seat, takes the guilds' decisions, resolves the relay and publishes evidence between pulls. The taskset owns the seeds. The board toolset enforces which replays each seat can read. This follows the Python package structure used by Prime's Eleusis residency environment. [Taskset and runner](uldir_relay/taskset.py) · [Board tools](uldir_relay/board.py) · [Eleusis](https://github.com/PrimeIntellect-ai/residency-environments/tree/ad26e16be16bb87db9b974d8873c298c91aad13c/environments/eleusis)
+The `uldir-relay` package exports the environment, taskset and Prime Agent harness. The runner opens one session per seat and publishes findings between pulls. The taskset supplies the seeds. [Runner](uldir_relay/env.py) · [Taskset](uldir_relay/taskset.py) · [Harness](uldir_relay/harness.py) · [Role prompts](uldir_relay/prompts.py) · [Team tools](uldir_relay/team_server.py)
 
 In the forum arm, a player can attach a post or a proposed test to an existing finding with `reply_to`. Call `board.thread_evidence` with the root message ID to count posts, citations and distinct replays in the visible thread. Forty replies pointing to the same wipe contribute one replay. Shared routes, notes and replays can correlate even separate attempts. The evaluator computes uncertainty over independent donor histories. [Board implementation](../../uldir/forum.py) · [Paired evaluator](../../uldir/results.py)
