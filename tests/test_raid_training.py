@@ -80,6 +80,41 @@ class RaidPolicyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(views[3]["last_action_result"]["rows"], [])
             self.assertEqual(views[-1]["last_action_result"]["thread_id"], thread)
 
+    async def test_phase_change_before_review_observation_submission(self):
+        from uldir_raid.players import GuildPlayers
+
+        events, views = [], []
+        parked = asyncio.Event()
+        page = {"events": [{"elapsed_ms": 12}], "guild": "guild-1", "replay_id": "clip", "start_ms": 0}
+        board = SimpleNamespace(replay_clip=lambda *args, **kwargs: page)
+
+        def log(event):
+            events.append(event)
+            if event["event"] == "seat_action":
+                crew.set_phase("play")
+
+        async def observe(seat):
+            # A second phase change arrives before the payload reaches the model.
+            crew.set_phase("holding")
+            parked.set()
+            return {}
+
+        async def turn(payload):
+            views.append(json.loads(payload))
+            return SimpleNamespace(terminated=False, last_reply='{"action":"replay","replay_id":"clip"}')
+
+        crew = GuildPlayers("guild-0", SimpleNamespace(observe=observe), [None], board, {}, log)
+        crew.set_phase("review")
+        interaction = SimpleNamespace(turn=turn, trace=SimpleNamespace(id="seat", nodes=[]))
+        worker = asyncio.create_task(crew.serve(0, interaction))
+        try:
+            await asyncio.wait_for(parked.wait(), 5)
+            self.assertEqual(len(views), 1)
+            self.assertEqual([e["event"] for e in events], ["seat_action"])
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
     async def test_forty_persistent_seats_receive_the_same_native_reward(self):
         asyncio.get_running_loop().set_debug(False)
         import numpy as np
