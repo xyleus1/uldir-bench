@@ -28,6 +28,9 @@ def check_sampled_node(node, dispatch_version=None):
 
 def score_chains(episodes, credit, trainable_traces, assign_advantages, trainable_nodes):
     """Called by the tagged prime-rl Algorithm.score_group hook."""
+    if any(trace.info.get("uldir", {}).get("receipt", {}).get("donor_hash")
+           for episode in episodes for trace in episode.traces):
+        raise ValueError("frozen donor recipients are evaluation only")
     chains = {}
     for episode, trace in trainable_traces(episodes):
         data = trace.info["uldir"]

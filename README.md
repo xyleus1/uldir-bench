@@ -24,6 +24,18 @@ Guild A misses the relay and keeps its corrected route. B reads A’s replay, ch
 
 The full experiment needs a working BfA player connection, validated encounters and a starting save. LEEROY’s headless client speaks Wrath 3.3.5a. The practice task runs today without either WoW installation. [Launch plan and evaluation](EXPERIMENT.md)
 
+## Put a model in the seats
+
+Install the pinned environment packages following the [training instructions](training/README.md). The small pilot uses two guilds of three players and a local OpenAI-compatible inference endpoint at port 8000 serving `Qwen/Qwen3-8B`. Each player runs in its own Docker runtime. Run these commands on the Linux environment worker.
+
+```sh
+docker build -t uldir-seat:local runtime
+vf-run @ environments/uldir/pilot.toml --dry-run
+vf-run @ environments/uldir/pilot.toml
+```
+
+Verifiers writes the role traces to `outputs/<run>/traces.jsonl`. Compare a matched forum run with a replay run using `python -m uldir eval` and both trace paths. The [pilot configuration](environments/uldir/pilot.toml) sets the seat count, pull budget and communication arm. The [training configuration](training/relay.toml) starts the separate inference and trainer workers for a weight update.
+
 ## One player
 
 The player runs upstream Prime Agent 0.10.6-beta.48, the published beta on November 27, 2026. Its persistent Python kernel can inspect event history and delegate work. The small `wow.py` module speaks three methods from LEEROY’s headless client. LEEROY owns the game connection and runs the player’s Lua while the model thinks. [Prime Agent source at the pin](https://github.com/PrimeIntellect-ai/prime-agent/tree/0836627006eded813dc78d39ba87b8f2031f542a) · [Upstream beta manifest](https://pub-728493de92a943e2a9b2d17b4719f318.r2.dev/beta.json) · [LEEROY RPC contract](https://github.com/pthm/leeroy/blob/e3d7b70c3e14e65fafc5fa02c6f8e7a8d8a46d90/azsdk/README.md)

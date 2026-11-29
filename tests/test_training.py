@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import unittest
 
 from training.credit import check_sampled_node, score_chains
-from training.rewards import generation_returns, leave_one_out, race_reward
+from training.rewards import generation_returns, leave_one_out, practice_finish_seconds, race_reward
 
 
 def node():
@@ -29,6 +29,20 @@ class Rewards(unittest.TestCase):
         self.assertEqual(leave_one_out([(0, .5), (0, -.5)]), [(0, 1), (0, -1)])
         with self.assertRaises(ValueError):
             leave_one_out([(1, 1)])
+
+    def test_practice_latency_prices_waits_and_failed_waves(self):
+        self.assertEqual(practice_finish_seconds(0, 2, 9000, 10000), 12)
+        early = practice_finish_seconds(0, 2, 8000, 8000)
+        late = practice_finish_seconds(0, 2, 128000, 128000)
+        self.assertGreater(race_reward(True, early, 120, .1), race_reward(True, late, 120, .1))
+        missing = practice_finish_seconds(0, 2, 1000, None)
+        self.assertEqual(missing, 131)
+        self.assertEqual(practice_finish_seconds(max(missing, early), 2, 8000, 8000), 141)
+
+    def test_recipient_is_never_used_as_a_training_episode(self):
+        trace = SimpleNamespace(info={"uldir": {"receipt": {"donor_hash": "sealed"}}})
+        with self.assertRaisesRegex(ValueError, "evaluation only"):
+            score_chains([SimpleNamespace(traces=[trace])], "lineage", lambda _: [], None, None)
 
     def test_uncaptured_or_stale_sampler_history(self):
         sample = node()

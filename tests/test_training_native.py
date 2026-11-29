@@ -1,9 +1,11 @@
 """Integration with tagged Verifiers, optionally the patched prime-rl CPU trainer."""
 
 import asyncio
+from hashlib import file_digest
 import importlib.util
 import json
 import math
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -21,11 +23,19 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
 
         dialect = ChatDialect()
         seen = []
+        calls = []
+        real_agent = os.environ.get("ULDIR_TEST_PRIME_AGENT") == "1"
+        model = "Qwen/Qwen3-8B"
 
         async def answer(request):
             body = await request.json()
-            view = json.loads(body["messages"][-1]["content"])
+            content = next(m["content"] for m in reversed(body["messages"]) if m["role"] == "user")
+            if isinstance(content, list):
+                content = "\n".join(p["text"] for p in content if p.get("type") == "text")
+            start = content.index('{"pull":')
+            view, _ = json.JSONDecoder().raw_decode(content[start:])
             seen.append(view)
+            calls.append((request.path, body["model"], body.get("seed")))
             ready = view["socket_ready_ms"]
             action = {"wait_ms": 10000 - ready if ready is not None else 0,
                       "handle_blast": True, "post": "both runners can wait"}
@@ -51,20 +61,43 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
             await site.start()
             port = runner.addresses[0][1]
             with tempfile.TemporaryDirectory() as output:
+                donors = Path(output) / "donors"
+                seat = ({"harness": {"id": "uldir-prime-agent"},
+                         "runtime": {"type": "docker", "image": "uldir-seat:local", "allow": []}}
+                        if real_agent else {"harness": {"id": "null"}, "runtime": {"type": "subprocess"}})
                 config = RunnerConfig(
-                    model="local/relay", client={"base_url": f"http://127.0.0.1:{port}/v1"},
-                    env={"taskset": {"id": "uldir-relay", "paired_eval": True}, "arm": "forum",
+                    model=model, client={"base_url": f"http://127.0.0.1:{port}/v1"},
+                    env={"taskset": {"id": "uldir-relay", "paired_eval": True}, "arm": "forum", "export_donors": donors,
                          "guilds": 2, "seats": 3, "pulls": 2, "max_concurrent_agents": 6,
-                         "raider": {"harness": {"id": "null"}, "runtime": {"type": "subprocess"}}},
+                         "raider": seat},
                     select={"limit": 1}, output_dir=Path(output),
                 )
                 episode, = await run_episodes(config)
+                snapshot, = donors.glob("*.sqlite")
+                with snapshot.open("rb") as file:
+                    donor_hash = file_digest(file, "sha256").hexdigest()
+                self.assertEqual(len(seen), 12)
+                recipient_cfg = config.model_dump()
+                recipient_cfg["env"].update(arm="replay", guilds=1, donor_snapshot=snapshot, export_donors=None)
+                recipient_cfg["output_dir"] = Path(output) / "recipient"
+                recipient, = await run_episodes(RunnerConfig.model_validate(recipient_cfg))
         finally:
             await runner.cleanup()
         self.assertTrue(episode.ok, [str(e) for e in episode.errors] + [str(t.errors) for t in episode.traces])
         self.assertEqual(len(episode.traces), 12)
-        self.assertEqual(len(seen), 12)
+        self.assertEqual(len(seen), 15)
+        self.assertEqual({path for path, _, _ in calls}, {"/v1/chat/completions"})
+        self.assertEqual({alias for _, alias, _ in calls}, {model})
+        self.assertEqual(len({seed for _, _, seed in calls[:12]}), 12)
+        self.assertTrue(all(any(n.sampled for n in t.nodes) for t in episode.traces + recipient.traces))
         self.assertTrue(any(v["archive"]["forum"] for v in seen))
+        self.assertTrue(recipient.ok, recipient.errors)
+        self.assertEqual(len(recipient.traces), 3)
+        self.assertTrue(all(not t.agent.trainable for t in recipient.traces))
+        self.assertTrue(all(v["archive"]["replays"] and not v["archive"]["forum"] for v in seen[-3:]))
+        row, = recipient.traces[0].info["uldir"]["receipt"]["rows"]
+        self.assertEqual((row["generation"], row["lineage"], row["replicate"]), (2, donor_hash, "0/0"))
+        self.assertNotEqual(row["history_id"], episode.id)
         for trace in episode.traces:
             receipt = trace.info["uldir"]["receipt"]
             self.assertEqual(receipt["race_rewards"], [1, 1])
@@ -75,7 +108,8 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(row["replicate"], 0)
                 self.assertEqual(row["first_clear_pull"], 2)
                 self.assertEqual(row["pull_budget"], 4)
-                self.assertEqual(row["model"], "local/relay")
+                self.assertEqual(row["model"], model)
+                self.assertGreaterEqual(row["first_clear_seconds"], 10)
 
 
 @unittest.skipUnless(importlib.util.find_spec("prime_rl") and importlib.util.find_spec("torch"),

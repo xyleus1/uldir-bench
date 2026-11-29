@@ -2,7 +2,8 @@
 
 import asyncio
 from contextlib import AsyncExitStack
-from hashlib import file_digest
+from dataclasses import replace
+from hashlib import file_digest, sha256
 from itertools import count
 import json
 from pathlib import Path
@@ -14,8 +15,9 @@ from uuid import uuid4
 
 from pydantic import Field
 import verifiers.v1 as vf
+from verifiers.v1.clients.client import ModelRoute
 
-from training.rewards import race_reward
+from training.rewards import practice_finish_seconds, race_reward
 from uldir.forum import RaceArchive
 from uldir.relay import resolve_relay
 
@@ -88,6 +90,16 @@ def player_task(task, guild, seat, agent_user):
                                seed=task.data.seed, agent_user=agent_user))
 
 
+def paired_route(agent, task, generation, guild, seat):
+    if not task.data.paired_eval:
+        return None
+    # Matched across visibility arms; independent pseudorandom streams per seat and recipient.
+    key = f"{task.data.seed}/{task.data.replicate}/{generation}/{guild}/{seat}".encode()
+    seed = int.from_bytes(sha256(key).digest()[:4], "big") % (2**31)
+    sampling = agent.ctx.sampling.model_copy(update={"seed": seed})
+    return ModelRoute(replace(agent.ctx, sampling=sampling))
+
+
 class RelayEnv(vf.Env[RelayConfig]):
     async def setup(self, agents):
         if self.config.donor_snapshot is not None:
@@ -114,10 +126,14 @@ class RelayEnv(vf.Env[RelayConfig]):
                     roots = {}
                     for guild in guilds:
                         for seat in range(config.seats):
-                            start = agents.raider.interaction(player_task(task, guild, seat, agent_user))
+                            route = paired_route(agents.raider, task, generation, guild, seat)
+                            start = agents.raider.interaction(player_task(task, guild, seat, agent_user), route=route)
                             roots[guild, seat] = await sessions.enter_async_context(start)
                     started = monotonic()
                     clear_times = {}
+                    clear_wall_times = {}
+                    wave_makespan = 0.0
+                    last_wave_wall = started
                     first_pulls = {}
                     attempts = dict.fromkeys(guilds, 0)
                     first_race_pull = None
@@ -133,33 +149,40 @@ class RelayEnv(vf.Env[RelayConfig]):
                             return {}
                         return decision(reply.last_reply)
 
-                    async def guild_pull(guild, view, ready):
+                    async def guild_pull(guild, view, ready, race_start, wall_start):
                         actions = await asyncio.gather(*(seat_action(guild, s, json.dumps({
                             **view, "socket_ready_ms": ready[s] if s < 2 else None
                         })) for s in range(config.seats)))
-                        result = resolve_relay(deposit(actions[0], ready[0]), deposit(actions[1], ready[1]),
-                                               handle_blast=actions[2].get("handle_blast") is True)
-                        return actions, result, monotonic() - started
+                        left, right = deposit(actions[0], ready[0]), deposit(actions[1], ready[1])
+                        result = resolve_relay(left, right, handle_blast=actions[2].get("handle_blast") is True)
+                        now = monotonic()
+                        race_end = practice_finish_seconds(race_start, now - wall_start, left, right)
+                        return actions, result, race_end, now - started
 
                     for pull in range(1, config.pulls + 1):
                         active = [guild for guild in guilds if guild not in clear_times]
                         if not active:
                             break
+                        wall_start = monotonic()
+                        race_start = wave_makespan + wall_start - last_wave_wall
                         # Snapshot every guild before any result or note from this pull is visible.
                         views = {g: {"pull": pull, "archive": archive.view(generation, g)} for g in active}
                         for guild in active:
                             archive.begin(generation, guild, pull, test_id=next_test.pop(guild, None))
                         fixture_rng = Random(f"{task.data.seed}:{generation}:{pull}")
                         ready = [fixture_rng.randrange(1000, 9001) for _ in range(2)]
-                        outcomes = await asyncio.gather(*(guild_pull(g, views[g], ready) for g in active))
+                        outcomes = await asyncio.gather(*(guild_pull(g, views[g], ready, race_start, wall_start) for g in active))
+                        last_wave_wall = monotonic()
+                        wave_makespan = max(outcome[2] for outcome in outcomes)
                         # The wave launched every active guild's pull before observing any result.
-                        if first_race_pull is None and any(result.cleared for _, result, _ in outcomes):
+                        if first_race_pull is None and any(result.cleared for _, result, _, _ in outcomes):
                             first_race_pull = sum(attempts.values()) + len(active)
-                        for guild, (actions, result, elapsed) in zip(active, outcomes, strict=True):
+                        for guild, (actions, result, elapsed, wall_elapsed) in zip(active, outcomes, strict=True):
                             archive.finish(generation, guild, pull, result)
                             attempts[guild] += 1
                             if result.cleared:
                                 clear_times[guild] = elapsed
+                                clear_wall_times[guild] = wall_elapsed
                                 first_pulls[guild] = pull
                             visible = views[guild]["archive"]
                             available = {r["replay_id"] for r in visible["private"] + visible["replays"]
@@ -183,7 +206,8 @@ class RelayEnv(vf.Env[RelayConfig]):
                                                                       for k in ("claim", "change", "prediction")):
                                         archive.request_test(generation, guild, test["claim"][:512], test["change"][:512],
                                                              test["prediction"][:512], key=key, evidence=evidence)
-                    elapsed = monotonic() - started
+                    wall_elapsed = monotonic() - started
+                    elapsed = wave_makespan
                     for guild in guilds:
                         guild_rewards[guild].append(race_reward(
                             guild in clear_times, clear_times.get(guild, elapsed), config.tau_seconds, config.beta
@@ -195,8 +219,11 @@ class RelayEnv(vf.Env[RelayConfig]):
                                  "total_pulls": sum(attempts.values()),
                                  "cleared": bool(clear_times), "first_clear_pull": first_race_pull,
                                  "first_clear_seconds": min(clear_times.values(), default=None),
+                                 "race_seconds": elapsed, "wall_seconds": wall_elapsed,
+                                 "first_clear_wall_seconds": min(clear_wall_times.values(), default=None),
                                  "guilds": {g: {"pulls": attempts[g], "first_clear_pull": first_pulls.get(g),
-                                               "first_clear_seconds": clear_times.get(g), "cleared": g in clear_times}
+                                               "first_clear_seconds": clear_times.get(g),
+                                               "first_clear_wall_seconds": clear_wall_times.get(g), "cleared": g in clear_times}
                                             for g in guilds}})
                 for (guild, seat), interaction in roots.items():
                     completed.append((interaction.trace, guild, generation, seat))
@@ -213,7 +240,7 @@ class RelayEnv(vf.Env[RelayConfig]):
             trace.record_reward("guild", guild_rewards[guild][generations.index(generation)])
 
     async def finalize(self, task, episode):
-        # Episode has no general info field in this pin. Store the two rows in each
+        # Episode has no general info field in this pin. Store the rows in each
         # seat's host-written receipt, with a stable id across infrastructure retries.
         for trace in episode.traces:
             receipt = trace.info["uldir"]["receipt"]

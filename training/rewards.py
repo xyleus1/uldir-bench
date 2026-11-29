@@ -36,3 +36,11 @@ def leave_one_out(returns):
         tuple(v - (total - v) / (len(pairs) - 1) for v, total in zip(pair, totals, strict=True))
         for pair in pairs
     ]
+
+
+def practice_finish_seconds(wave_start, decision_seconds, left_ms, right_ms):
+    """Practice clock. A missing socket waits through the last legal deposit."""
+    game_ms = 129_000 if left_ms is None or right_ms is None else max(left_ms, right_ms)
+    return wave_start + decision_seconds + game_ms / 1000
+
+
