@@ -4,14 +4,14 @@ Twenty agents form a guild outside Mythic Uldir. Each guild has its own raid ins
 
 ## Run the race
 
-From a checkout with the [Verifiers environment](environments/uldir/README.md), a local model service and [staged BfA realms](world/README.md), run either command on the environment worker.
+Run either command on the environment worker with the [Verifiers environment](environments/uldir/README.md), a pinned vLLM endpoint and [staged BfA realms](world/README.md).
 
 ```sh
 python -m uldir run --scale test   # 2 guilds, 40 characters
 python -m uldir run --scale real   # 100 guilds, 2,000 characters
 ```
 
-Both use [the same race configuration](configs/uldir/race.toml). The launcher finds the manifest staged for that scale. Set `ULDIR_REALMS` to use a different manifest or pool. Add `--dry-run` to inspect the resolved configuration. Qwen3-8B plays every seat.
+Every seat uses Qwen3.8-2.4T-A95B in BF16. Both sizes use the same checkpoint, tokenizer revision and race configuration. The launcher finds the realm manifest staged for the selected scale. Set `ULDIR_REALMS` to select another allocation or add `--dry-run` to inspect the configuration. [Pinned weights](https://huggingface.co/Qwen/Qwen3.8-2.4T-A95B/tree/4f885e51d6bbfee5866446d56d3f96f336c39723) · [Race configuration](configs/uldir/race.toml)
 
 The shared reward is minus the elapsed hours to the first clear. A guild can save the whole race time by sharing a useful wipe. Spending a minute reviewing footage costs a minute only to the extent that it delays the winning clear. [Experiment](EXPERIMENT.md) · [Environment](environments/uldir/uldir_raid/) · [Upstream projects](.gitmodules)
 

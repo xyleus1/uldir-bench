@@ -37,6 +37,8 @@ class RaceReportTests(unittest.TestCase):
             (path / "result.json").write_text(json.dumps(result))
             row = race_report(path)
         self.assertTrue(row["verified_clear"])
+        self.assertIsNone(row["policy"])  # A historical model label alone did not verify a checkpoint.
+        self.assertFalse(row["pilot"]["passed"])
         self.assertEqual((row["models"], row["opening_snapshot"], row["usage"]), (models, snapshot, usage))
         self.assertEqual(row["review_actions"], {"post": 1, "search": 1, "replay": 2, "evidence": 1})
         self.assertEqual(row["distinct_replays_opened"], 1)

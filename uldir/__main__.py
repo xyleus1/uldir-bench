@@ -15,7 +15,9 @@ def main():
     stage = commands.add_parser("stage", help="prepare private game realms on the allocated Linux host")
     stage.add_argument("--scale", choices=GUILD_COUNTS, required=True)
     stage.add_argument("--dry-run", action="store_true", help="print the deployment without starting it")
-    stage.add_argument("--smoke-only", action="store_true", help="prepare a disposable single-player Taloc check")
+    provision = stage.add_mutually_exclusive_group()
+    provision.add_argument("--smoke-only", action="store_true", help="prepare a disposable single-player Taloc check")
+    provision.add_argument("--realms-only", action="store_true", help="stage race realms for Prime's own inference workers")
     smoke = commands.add_parser("smoke", help="verify entry, Taloc, replay and reconnect on the disposable realm")
     smoke.add_argument("--manifest", type=Path, help="dedicated smoke.json from stage --smoke-only")
     smoke.add_argument("--timeout", type=int, default=600, help="seconds allowed for the diagnostic")
@@ -26,8 +28,13 @@ def main():
         launch.add_argument("--dry-run", action="store_true", help="resolve the native configuration without playing")
     report = commands.add_parser("report", help="summarize recorded raid outcomes and review time")
     report.add_argument("directories", type=Path, nargs="+", metavar="RACE_DIR")
+    report.add_argument("--paired", action="store_true", help="check matched base and trained race settings")
     handoff = commands.add_parser("handoff", help="check a race for a two-guild replay exchange and retained notes")
     handoff.add_argument("directory", type=Path, metavar="RACE_DIR")
+    qual = commands.add_parser("qualify-policy", help="verify a committed Prime update on a saved raid action")
+    qual.add_argument("--prime-run", required=True, type=Path, help="Prime run directory with checkpoints and broadcasts")
+    qual.add_argument("--step", required=True, type=int)
+    qual.add_argument("--training-race", required=True, type=Path, help="post-update race with tokenized cast evidence")
     p = commands.add_parser("practice", help="run the offline scripted relay software check")
     p.add_argument("--directory", type=Path, help="retain the new board in this empty directory")
     p.add_argument("--seed", type=int, default=1)
@@ -49,8 +56,6 @@ def main():
                     if not staged.is_file():
                         raise ValueError(f"stage --scale {args.scale} on this host first or set ULDIR_REALMS")
                     os.environ["ULDIR_REALMS"] = str(staged.resolve())
-                if not os.environ.get("ULDIR_REALMS"):
-                    raise ValueError("set ULDIR_REALMS to a pool of fresh race manifests for training")
                 if (private / "manuals").is_dir():
                     os.environ.setdefault("ULDIR_MANUALS", str((private / "manuals").resolve()))
             guilds = GUILD_COUNTS[args.scale]
@@ -59,7 +64,10 @@ def main():
             return
         if args.command == "stage":
             from .stage import stage
-            result = stage(args.scale, dry_run=args.dry_run, smoke_only=args.smoke_only)
+            result = stage(args.scale, dry_run=args.dry_run, smoke_only=args.smoke_only, realms_only=args.realms_only)
+        elif args.command == "qualify-policy":
+            from .qualify import qualify
+            result = qualify(args.prime_run, args.step, args.training_race)
         elif args.command == "smoke":
             from .smoke import smoke
             result = smoke(args.manifest, args.timeout)
@@ -68,7 +76,11 @@ def main():
             result = handoff(args.directory)
         elif args.command == "report":
             from .race_report import race_report
-            result = [race_report(directory) for directory in args.directories]
+            if args.paired:
+                from .qualify import paired_reports
+                result = paired_reports(args.directories)
+            else:
+                result = [race_report(directory) for directory in args.directories]
         elif args.command == "practice":
             from .practice import practice
             result = practice(args.directory, args.seed)

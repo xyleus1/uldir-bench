@@ -9,9 +9,10 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
+import tomllib
 
 
-MODEL = "Qwen/Qwen3-8B"
+MODEL = tomllib.loads((Path(__file__).resolve().parents[1] / "configs/uldir/race.toml").read_text("utf-8"))["model"]
 CHILD = "Return the child route receipt."
 KEY = "loopback-training-seat"
 

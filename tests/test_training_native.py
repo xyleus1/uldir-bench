@@ -27,7 +27,8 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
         tool_replies = []
         tool_requests = []
         real_agent = os.environ.get("ULDIR_TEST_PRIME_AGENT") == "1"
-        model = "Qwen/Qwen3-8B"
+        from uldir.policy import MODEL
+        model = MODEL
 
         async def answer(request):
             body = await request.json()

@@ -507,7 +507,7 @@ def _staging_lock(root):
         yield
 
 
-def stage(scale, *, dry_run=False, smoke_only=False):
+def stage(scale, *, dry_run=False, smoke_only=False, realms_only=False):
     """Prepare the shared native template and publish a manifest after real player handshakes."""
     import re
     count = GUILD_COUNTS[scale]
@@ -521,7 +521,10 @@ def stage(scale, *, dry_run=False, smoke_only=False):
     plan = {"scale": scale, "smoke_seats": 1, "guilds": 0 if smoke_only else count,
             "race_seats": 0 if smoke_only else count*20, "build": BUILD, "smoke_manifest": str(out / "smoke.json")}
     if not smoke_only:
+        from uldir.policy import MODEL, REVISION, PRECISION
+        plan["policy"] = {"model": MODEL, "revision": REVISION, "precision": PRECISION}
         plan["race_manifest"] = str(out / "realms.json")
+        plan["stage_frozen_inference"] = not realms_only
     if dry_run:
         return {**plan, "dry_run": True}
     if not sys.platform.startswith("linux"):
@@ -583,8 +586,9 @@ def stage(scale, *, dry_run=False, smoke_only=False):
               "spell_id": 100780, "route": fixture["taloc"]["route"]})
         result = {**plan, "opening_snapshot": snapshot, "manuals": str(refs), "template": str(metadata)}
         if not smoke_only:
-            from uldir.inference import ensure_inference
-            result["inference"] = ensure_inference(root)
+            if not realms_only:
+                from uldir.inference import ensure_inference
+                result["inference"] = ensure_inference(root)
             # The host builds a single immutable agent-kernel image shared by all Prime sessions.
             _run(["docker", "build", "--build-arg", "PRIME_AGENT_VERSION="+(REPO/"prime-agent.version").read_text().strip(),
                   "-t", "uldir-seat:local", REPO / "runtime"])

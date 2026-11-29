@@ -18,4 +18,24 @@ The report distinguishes fetching a replay from giving the player its contents. 
 
 Train across repeated, independently staged races of the same size. Clear outcomes train actions taken during combat and review through Prime's sampled model traces. Interrupted races do not count as completed training samples. Evaluate a frozen checkpoint before and after training under the same fleet size, model-serving capacity and opening state. Report elapsed time, total pulls, observed progress, incomplete runs and inference usage. Comparing two guilds with one hundred shows how the race scales. Attributing a gain specifically to the forum would require a separate controlled study.
 
+### Qualify a policy update
+
+First run the two-guild pilot. Inspect `python -m uldir report <race-dir>` for forty distinct model-backed seats, a player cast visible in the realm-confirmed encounter and a model reading another guild's wipe. Keep the initial race receipt. Reserve new allocations from the same database template for subsequent races.
+
+Run Prime RL on its fresh realm pool. After the first optimizer step, retain the trainer checkpoint, the finished broadcasts for steps zero and one, and a subsequent race that used the updated weights. Prime keeps a rolling history. Archive the files while both broadcasts are present. The private `raid-action.json` in the race directory contains the applied cast decision's exact prompt and action tokens.
+
+Mount the broadcast directory read-only on the frozen inference fleet. Set its inventory's `adapter_path` to that path and set the serving alias from the saved weights:
+
+```sh
+step=1
+export ULDIR_SERVED_MODEL="$(python -m uldir.vllm_identity "$prime_run/broadcasts/step_$step")"
+export ULDIR_ALLOCATION=post-update
+python -m uldir stage --scale test
+python -m uldir qualify-policy --prime-run "$prime_run" --step "$step" --training-race "$post_update_training_race"
+python -m uldir run --scale test
+python -m uldir report --paired "$initial_frozen_race" "$post_update_frozen_race"
+```
+
+Run `qualify-policy` in the Prime environment with access to the saved run and the private inference endpoint. It checks for optimizer state, matches the broadcast's file digest to the policy that served the rollout, and scores the same action twice per policy on one frozen engine. A pass requires a token probability change exceeding observed repeat variation. The paired race report checks scale, opening gear snapshot, manuals, sampling and serving settings, then shows both outcomes. Use identical GPU hardware and background load for the two races. Evidence that an update changed the policy and evidence that it made a guild faster are two measurements. Estimate the latter over fresh race pairs.
+
 Method's historical time is a reference. A direct speed comparison with people requires a human run on the same realm build and opening gear. [Method's raid history](https://www.method.gg/raid-history/battle-for-azeroth)

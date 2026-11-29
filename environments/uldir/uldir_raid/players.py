@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from time import monotonic
 
 from uldir.scoreboard import MARKER
@@ -86,6 +87,8 @@ class GuildPlayers:
         self.cutoff = None
         self.observations = {}
         self.applied_nodes = [set() for _ in seats]
+        self.cast_candidates = []
+        self.confirmed_action = None
 
     def set_phase(self, phase):
         previous = self.changed
@@ -96,14 +99,16 @@ class GuildPlayers:
         self.changed = asyncio.Event()
         previous.set()
 
-    def finish_observation(self, seat, end):
+    def finish_observation(self, seat, end, response_received=False):
         observation = self.observations.pop(seat, None)
         if observation is not None:
             end = min(end, self.cutoff) if self.cutoff is not None else end
-            self.log({**observation, "finished": max(end, observation["decision_started"])})
+            self.log({**observation, "finished": max(end, observation["decision_started"]),
+                      "response_received": response_received})
 
     async def play(self, pull, observe):
         self.pull = pull
+        self.cast_candidates.clear()
         self.set_phase("play")
 
         def encounter_event(line):
@@ -111,7 +116,46 @@ class GuildPlayers:
             if json.loads(line.removeprefix(MARKER))["state"] in ("fail", "not_started", "done"):
                 self.set_phase("holding")
 
-        return await self.bridge.wait_pull(encounter_event)
+        completed = await self.bridge.wait_pull(encounter_event)
+        if self.cast_candidates and self.confirmed_action is None:
+            start = json.loads(completed.realm_lines[0].removeprefix(MARKER))["unix_ms"]
+            # Match a trusted SDK return to the character's independently
+            # collected event inside this server-confirmed encounter interval.
+            keys = {(e.get("character"), start + e["elapsed_ms"], e.get("type"),
+                     (e.get("data") or {}).get("source_guid"), (e.get("data") or {}).get("spell_id"))
+                    for e in completed.events if e.get("type") in ("spell_cast", "cast_done")}
+            for candidate in self.cast_candidates:
+                cast = candidate["cast"]
+                if (cast["character"], cast["unix_ms"], cast["type"], cast["source_guid"], cast["spell_id"]) in keys:
+                    self.confirmed_action = candidate
+                    break
+        return completed
+
+    def remember_cast(self, seat, decision, first_node, trace, reply, cmd, view, feedback):
+        if self.confirmed_action is not None or not isinstance(feedback, dict):
+            return
+        # Lua can construct arbitrary return tables. Only accept the unmodified
+        # result of an ordinary SDK cast and corroborate it with replay events.
+        literal = re.fullmatch(r"\s*return\s+spells\.cast\(\s*(\d+)\s*\)\s*;?\s*", cmd["code"])
+        result = feedback.get("result")
+        if not literal or not isinstance(result, dict) or result.get("confirmed") is not True:
+            return
+        event = result.get("event", {})
+        data = event.get("data", {})
+        character = view["player"]["character"]
+        guid = (view["player"].get("state") or {}).get("guid")
+        if (not guid or data.get("source_guid") != guid or data.get("spell_id") != int(literal[1])
+                or type(event.get("t")) is not int or event.get("type") not in ("spell_cast", "cast_done")):
+            return
+        for i in reversed(range(first_node, len(trace.nodes))):
+            node = trace.nodes[i]
+            if node.sampled and isinstance(node.message.content, str) and node.message.content.strip() == reply.strip():
+                self.cast_candidates.append({"seat": seat, "node": i, "pull": self.pull, "decision": decision,
+                                             "action": {"action": "lua", "code": cmd["code"]},
+                                             "cast": {"character": character, "unix_ms": event["t"],
+                                                      "type": event["type"], "source_guid": guid,
+                                                      "spell_id": data["spell_id"]}})
+                return
 
     async def review(self, pull, replay_id):
         self.replay = replay_id
@@ -178,10 +222,11 @@ class GuildPlayers:
                                            "pull": self.pull, "phase": phase, "trace": interaction.trace.id,
                                            "decision_started": start, **pending_source}
                 pending_source = None
+            reply = None
             try:
                 reply = await interaction.turn(payload)
             finally:
-                self.finish_observation(seat, monotonic())
+                self.finish_observation(seat, monotonic(), response_received=reply is not None and not reply.terminated)
             if reply.terminated:
                 raise RuntimeError(f"{self.guild} seat {seat} lost its player interaction")
             if changed.is_set():
@@ -235,6 +280,8 @@ class GuildPlayers:
             applied = self.cutoff is None or finished <= self.cutoff
             if applied:
                 self.applied_nodes[seat].update(range(first_node, len(interaction.trace.nodes)))
+                if phase == "play" and action == "lua" and "action_error" not in source:
+                    self.remember_cast(seat, index, first_node, interaction.trace, reply.last_reply, cmd, view, feedback)
             self.log({"event": "seat_action", "guild": self.guild, "seat": seat, "pull": pull,
                       "phase": phase, "action": action, "decision_started": start,
                       "finished": finished, "decision": index, "trace": interaction.trace.id,

@@ -1,10 +1,11 @@
 # vf-run @ configs/uldir/pilot.toml from a checkout with the environment installed.
-model = "Qwen/Qwen3-8B"
+model = "Qwen/Qwen3.8-2.4T-A95B"
 num_rollouts = 1
 max_concurrent = 1
 output_dir = "outputs"
 
 [client]
+api_key_var = "ULDIR_INFERENCE_API_KEY"
 base_url = "http://127.0.0.1:8000/v1"
 
 [select]

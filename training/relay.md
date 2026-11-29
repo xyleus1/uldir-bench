@@ -43,15 +43,15 @@ uv pip install --python .venv/bin/python --no-deps -e . -e environments/uldir
 
 The separate `PinnedTrainer` test uses CPU PyTorch, Triton and Flash Linear Attention with the patched release. The relay workflow pins the install commands. It passes typed Verifiers nodes through the registered algorithm, Prime's sample compiler and stale-token mask. A real AdamW step applies the IPO loss to Prime's rank-32 LoRA layer on a tiny linear model. It checks that the selected action becomes more likely and the frozen base weights stay byte-identical. Neither integration test downloads Qwen. [Linux CI recipe](../.github/workflows/relay.yml)
 
-The GPU recipe assumes one trainer GPU, one inference GPU and a shared checkpoint directory. Each Docker seat must have the ordinary `raider` user, the pinned Prime Agent beta at `/opt/uldir/prime/prime-agent`, and its matching kernel at `/opt/uldir/kernel/bin/python`. Tag this image `uldir-seat:local` on each environment worker. The upstream ACP harness starts a process per session. Our adapter preserves the full Hugging Face model name on Prime's trace-scoped chat-completions transport. The runtime uses framework-only egress. [Verifiers ACP sessions](https://github.com/PrimeIntellect-ai/verifiers/blob/16cc409ec6c6512da99238598666f83daed20c2c/verifiers/v1/acp/__init__.py#L114-L141)
+For a GPU run, use the same pinned flagship, distributed Prime setup and offline cache as the [raid training recipe](README.md). Install the seat image on the environment worker. The upstream ACP harness starts a process per session. Our adapter preserves the full Hugging Face model name on Prime's trace-scoped chat-completions transport. The runtime uses framework-only egress. [Verifiers ACP sessions](https://github.com/PrimeIntellect-ai/verifiers/blob/16cc409ec6c6512da99238598666f83daed20c2c/verifiers/v1/acp/__init__.py#L114-L141)
 
 In the Prime Agent Python kernel, a raider can call `await mcp.call_tool("board", "search", {"feed": "forum", "query": "socket", "limit": 3})`. Pass `next_before` back as `before` for older matches. Call `await mcp.call_tool("board", "replay", {"replay_id": ref})` to inspect a cited pull. Verifiers binds each call to the seat's guild and generation. Each feed respects the race arm and new results become public between pull waves.
 
 ```sh
-uv run --no-sync rl @ "$bench/training/relay.toml"
+python -c 'from training.launch import launch; launch("test", fixture=True)'
 ```
 
-The recipe specifies Qwen3-8B, rank-32 LoRA and eight independent histories per optimizer group. Change `orchestrator.train.algo.credit` to run the three credit arms, `env.arm` to select visibility, and `env.beta` for the latency ablation. Report clear probability and total pulls alongside the shaped reward. The hardware qualification run must demonstrate a changed adapter, unchanged base parameters, a changed served distribution at the new version, and retained generation-1 action tokens.
+The recipe specifies Qwen3.8-2.4T-A95B, rank-32 LoRA and eight independent histories per optimizer group. Change `orchestrator.train.algo.credit` to run the three credit arms, `env.arm` to select visibility, and `env.beta` for the latency ablation. Report clear probability and total pulls alongside the shaped reward. The hardware qualification run must demonstrate a changed adapter, unchanged base parameters, a changed served distribution at the new version, and retained generation-1 action tokens.
 
 ## Race records
 

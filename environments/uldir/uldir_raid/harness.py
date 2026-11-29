@@ -1,9 +1,7 @@
 """Keep a player's long-lived Prime Agent session inside the trainer's model window."""
 
 from uldir_relay.harness import UldirPrimeAgentHarness
-
-
-CONTEXT_TOKENS = 16_384
+from uldir.policy import CONTEXT_TOKENS
 
 
 class RaidHarness(UldirPrimeAgentHarness):

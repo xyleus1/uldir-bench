@@ -1,6 +1,6 @@
 # Stage Mythic Uldir
 
-Use a dedicated x86-64 Ubuntu GPU host with Docker access. The frozen policy uses the NVIDIA container runtime. The game clients use Wine and a separate virtual X display per character. An AWS Ubuntu Deep Learning Base AMI supplies a starting driver stack. Budget private disk for the client, extracted maps, model, compiled server, database template and a separate persistent database per guild. Deployment density and GPU memory headroom are measured on the pilot. [AWS Deep Learning Base AMI](https://docs.aws.amazon.com/dlami/latest/devguide/overview-base.html) | [NVIDIA container runtime](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+Use an x86-64 Ubuntu game host with Docker. The clients run in Wine with one virtual X display per character. Budget private disk for the client, extracted maps, compiled server, opening database and a persistent database per guild. The disposable Taloc check runs independently of model inference. The frozen policy runs on a separate NVIDIA fleet. [AWS Deep Learning Base AMI](https://docs.aws.amazon.com/dlami/latest/devguide/overview-base.html) | [NVIDIA container runtime](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
 
 ## First pull
 
@@ -24,13 +24,17 @@ The release stores Taloc's elevator-relative coordinates on an ordinary creature
 
 ## Open the race
 
+The pinned BF16 checkpoint contains 4.89 TB of weights before runtime memory. The vLLM recipe lists six eight-H200 nodes as one inference configuration. The launcher uses tensor parallelism within a host and pipeline parallelism between hosts. Training needs a separate allocation. [Qwen weight index](https://huggingface.co/Qwen/Qwen3.8-2.4T-A95B/blob/4f885e51d6bbfee5866446d56d3f96f336c39723/model.safetensors.index.json) | [vLLM H200 recipe](https://recipes.vllm.ai/Qwen/Qwen3.8-2.4T-A95B?hardware=h200) | [Prime training](../training/README.md)
+
+To use an existing private service, export `ULDIR_INFERENCE_URL=http://<head>:8000/v1`. The vLLM server must load this checkout's `uldir.vllm_identity.policy_identity` middleware. If the endpoint needs a bearer token, export `ULDIR_INFERENCE_API_KEY` on the launcher and environment worker. To start vLLM on an allocated cluster, set `ULDIR_INFERENCE_CLUSTER` to a private inventory JSON file. Supply one entry per host in rank order, with rank zero first. For example, one entry in the `nodes` array is `{"context":"gpu01","address":"10.0.1.11","cache":"/mnt/hf"}`. Each context names a working Docker context on the game host. Give every rank an absolute model cache path and access to the pinned weights. Restrict rank traffic to the private cluster network. The launcher discovers GPU counts and configures the commands for each node.
+
 ```sh
 scale=test
 python -m uldir stage --scale "$scale"
 python -m uldir run --scale "$scale"
 ```
 
-This starts forty game clients in two isolated guilds and serves a pinned Qwen3-8B on loopback through vLLM. Staging verifies the model identity, context window and tool calling. Each character has a private writable client profile. Each guild has its own realm, login service, MySQL data and private judge log. The inference and player RPC ports bind to host loopback. All twenty seats must log in outside the portal before the race begins. The realm records who entered and which boss changed state. The replay recorder waits for a timestamped barrier from every active player before publishing the completed pull on the board.
+This starts forty game clients in two guilds. Staging checks the loaded weights and tokenizer revisions, precision, context window, adapter identity and tool calling. Each character has a private writable client profile and a loopback player RPC. Each guild has its own realm, login service, MySQL data and judge log. All twenty seats log in outside the portal before the race begins. The recorder waits for a timestamped barrier from every active player before publishing a completed pull. For a Prime training allocation, use `stage --scale test --realms-only`. Prime starts its own rollout workers.
 
 ```sh
 python -m uldir report outputs/races/<race_id>

@@ -1,7 +1,0 @@
-# Apply after configs/uldir/pilot.toml with vf-run's second @ argument.
-model = "qwen3.8-max-2026-09-02"
-
-[client]
-type = "eval"
-base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
-api_key_var = "DASHSCOPE_API_KEY"

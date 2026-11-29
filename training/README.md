@@ -1,14 +1,17 @@
-# Train the raid policy
+# Train the Uldir policy
 
-Use the Linux environment worker, ordinary BfA player connections and fresh entrance realms described in [world staging](../world/README.md). Each rollout is a complete race. Prime RL runs two independently sampled races in sequence and compares their returns. At test size two guilds play at once. At real size one hundred play at once. Stage two fresh starts per group in the manifest pool. Every race has its own forum and lockouts.
+Every player samples from the same BF16 Qwen3.8-2.4T-A95B checkpoint, at revision `4f885e51d6bbfee5866446d56d3f96f336c39723`. A rollout starts at the raid entrance and ends when a guild clears all eight bosses in its own lockout. Prime compares two fresh races for each update. `--scale test` gives each race two concurrent guilds and `--scale real` gives it one hundred. Each guild has twenty players. [Pinned model](https://huggingface.co/Qwen/Qwen3.8-2.4T-A95B/tree/4f885e51d6bbfee5866446d56d3f96f336c39723) · [World staging](../world/README.md)
 
-From the Uldir checkout on the GPU worker:
+## Allocate and stage
+
+This proposed Slurm layout has eight 8-GPU trainer nodes and eight 8-GPU rollout nodes with H200-class memory or better, fast interconnect and a shared POSIX filesystem. Both fleet sizes use the same model. Each trainer node runs eight FSDP workers with expert parallelism of eight. The rollout replica uses TP8 within each node and DP8 with expert parallelism across nodes. That places the 512 experts over 64 GPUs. The size of the active expert set per token is a poor estimate of the memory required to load the whole checkpoint. This layout still needs a full hardware run to establish throughput and peak memory. [Prime multinode launcher](https://github.com/PrimeIntellect-ai/prime-rl/blob/v0.11.0/src/prime_rl/templates/multi_node_rl.sbatch.j2) · [vLLM deployment reference](https://recipes.vllm.ai/Qwen/Qwen3.8-2.4T-A95B)
+
+On a shared Linux checkout with Slurm, uv and the worker's Docker image available, use the environment from the pinned Prime release.
 
 ```sh
 bench="$(pwd)"
 prime="$bench/upstream/prime-rl"
-git submodule update --init upstream/prime-rl upstream/msgboard
-git -C "$prime" -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --recursive
+git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --recursive upstream/prime-rl upstream/msgboard
 (cd "$prime" && uv sync --frozen --extra gpu)
 uv pip install --python "$prime/.venv/bin/python" --no-deps -e . -e environments/uldir -e upstream/msgboard
 docker build -t uldir-seat:local runtime
@@ -16,16 +19,42 @@ docker build -t uldir-seat:local runtime
 python -m uldir train --scale test --dry-run
 ```
 
-Set `ULDIR_REALMS` to the fresh manifest pool on each environment worker, put the seat image on every Docker host, and remove `--dry-run` to train. The recipe starts one inference GPU and one trainer GPU with shared checkpoint storage. Measure serving capacity on the two-guild race before sizing a hundred-guild deployment. [Training recipe](race.toml)
+The dry run renders Prime's trainer, orchestrator, inference, environment-worker and Slurm configs. Stage the model once on a CPU host before booking the GPUs. Use a dedicated HF cache. Prime's trainer calls Hugging Face by model name, so every worker runs offline with that cache's `refs/main` pinned. vLLM also receives explicit model and tokenizer revisions. The preparer checks filenames, byte lengths and Hub blob IDs against the pinned tree, then runs Prime's own Qwen weight conversion on CPU. The source occupies 4.89 TB. Allow another 4.9 TB for conversion and 14.7 TB free on the training volume for two retained full DCP checkpoints and an in-flight save. Staging and checkpoint writes need high sequential I/O throughput. The converted weights and environment packages must be readable at identical paths on each node. Preparation hashes all checkpoint and tokenizer files against their Hub blob IDs before conversion. Mount the prepared HF snapshot and converted weights read-only for the run.
 
-### What gets an update
+```sh
+export HF_HUB_CACHE=/shared/uldir/hf-hub
+export ULDIR_TRAIN_STORAGE=/shared/uldir/train
+python -m training.cluster prepare
+export HF_HUB_OFFLINE=1
+export ULDIR_RL_WORKER_ADDRESS=tcp://game-host.internal:7251
+# Optional on a cluster with distinct GPU partitions
+export ULDIR_SLURM_PARTITION=h200
+python -m uldir train --scale test
+```
 
-Every seat receives the race return `-elapsed_seconds / 3600` after one guild clears all eight bosses in its own lockout. An interrupted race produces a censored receipt. Prime's GRPO centers returns across the group. When the clear times differ, the faster race gets a positive advantage and the slower race gets a negative one. If both returns are equal, this objective supplies no advantage.
+The submitter prints the resolved configuration directory for this attempt. Prime waits for one external environment pool there. On the WoW host, install the same pinned packages, build the seat image and run the following, replacing the directory with the one just printed. The worker uses the scale from the submitted config.
 
-Prime's IPO loss updates a rank-32 LoRA adapter on Qwen3-8B. Combat actions, opening a replay, posting a finding and choosing to pull again all produce sampled tokens. The trainer uses the rollout log probabilities and masks replies that missed the decision window. The frozen base and trainable adapter serve all twenty roles. [Prime RL algorithms](https://github.com/PrimeIntellect-ai/prime-rl/blob/v0.11.0/docs/algorithms.md)
+```sh
+export HF_HUB_CACHE=/shared/uldir/hf-hub
+export ULDIR_REALMS=/local/uldir/fresh-races
+export ULDIR_MANUALS="$ULDIR_PRIVATE/manuals"
+python -m training.worker "/shared/uldir/train/runs/$run_name/configs/attempt_1/resolved"
+```
 
-Prime Agent compacts long conversations within the same character session. The model server and trainer use a 16,384-token window. If an executed decision would be truncated or a seat has no trainable actions, the game result stays in the receipt and the race is excluded from training. The guild's written notes and the public replays remain available after compaction.
+The game host owns the loopback player connections, local server journals and Docker seat processes. Put one `realms.json` per fresh allocation into the manifest directory under a unique filename. Leave the journals and player RPCs on this host. Use `stage --scale test --realms-only` with distinct `ULDIR_ALLOCATION` values to create those allocations. The absolute journal paths in the copied manifests must keep pointing to the live realms. Each rollout consumes one fresh race. Prepare sixteen complete race allocations for the default eight updates, with replacements for infrastructure errors. At real scale each race still needs one game host capable of supporting its 2,000 clients. The model cluster's additional GPUs do not spread these clients across machines.
 
-### What gets saved
+The native Slurm pre-run hook restores the local environment plugins after Prime syncs its venv. It checks every node's model snapshot, converted shards, assigned GPUs and free GPU memory, then writes the actual private router and backend addresses into the attempt directory. The game host must resolve and reach those nodes. Prime's orchestrator and trainer must be able to reach its broker and worker payload ports on the private network. Leave the worker running until Prime exits, then stop it with Ctrl-C. If a job fails, stop its worker, preserve the censored records, stage fresh realms and point the next worker at the **new** resolved attempt directory. The command above starts a fresh optimization run. The generated Prime configurations and DCP checkpoints remain available for explicit upstream resume.
 
-Each race writes an action log, its board and a result under `$ULDIR_RUNS/<race_id>/` (default `outputs/races`). The log links decisions to player traces, clock times and the footage or thread consulted. Use `python -m uldir report outputs/races/<race_id>` to read the result. [Offline relay regression fixture](relay.md)
+## Objective and evidence
+
+Each seat receives `-elapsed_seconds / 3600` when the first guild clears. A wipe preserves its lockout, notes and the forum. An interrupted race gets a censored receipt. GRPO centers the two completed returns and Prime's IPO token loss updates a rank-32 LoRA adapter with AdamW at `1e-5`. Only the output projections in the 23 full-attention blocks are adapted. This keeps expert and router weights frozen and matches the vLLM LoRA target list. The Qwen3.8 renderer preserves sampled token IDs for action and review decisions inside the 16,384-token context. Tokens from tool calls that missed the decision window are masked. Equal returns provide no update signal. [Race recipe](race.toml) · [Prime algorithms](https://github.com/PrimeIntellect-ai/prime-rl/blob/v0.11.0/docs/algorithms.md)
+
+After a step the trainer writes `broadcasts/step_N/adapter_model.safetensors` and `adapter_config.json`. Prime waits for its completion marker, reloads that directory in place on each rollout backend, and labels sampled tokens with the step. The immutable serving-base alias ends in `-base`. Race receipts record the digest and server-issued version spans of the actual adapter. Verify the first update while versions zero and one are available. Prime retains only the two newest broadcast directories. Check that `checkpoints/step_1/trainer/.metadata` exists, the adapter tensor bytes changed, all rollout workers loaded the same digest and the fixed probe action's log probability changed. The probe, a genuine player trace and the optimizer checkpoint are needed before calling the trained policy qualified. Mount the trained adapter on the frozen serving cluster and run the check on the trainer filesystem.
+
+```sh
+python -m uldir qualify-policy --prime-run "$prime_run" --step 1 --training-race "$post_update_race"
+```
+
+If the step's two races produced the same return or either race was censored, obtain a scored pair with different clear times before testing for a changed policy. Preserve step one's broadcast before step three prunes it. Configuration validation and CPU gradient tests alone cannot establish a training result.
+
+Race artifacts are under `$ULDIR_RUNS/<race_id>/`, defaulting to `outputs/races`. Read them with `python -m uldir report <race_directory>`. [Offline relay fixture](relay.md)

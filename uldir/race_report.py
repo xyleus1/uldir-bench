@@ -2,6 +2,7 @@
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from hashlib import sha256
 import json
 from pathlib import Path
 
@@ -56,6 +57,8 @@ def race_report(directory):
     guild_seconds = 0.0
     artifact_actions = {"post": 0, "search": 0, "replay": 0, "evidence": 0}
     opened, completed = set(), defaultdict(set)
+    last_wipe, published = {}, {}
+    cross_guild_review = None
     confirmed_pulls = 0
     if log.is_file():
         with log.open(encoding="utf-8") as stream:
@@ -80,6 +83,10 @@ def race_report(directory):
                     confirmed_pulls += 1
                 elif kind == "pull_finished" and event["killed"]:
                     completed[key[0], event["instance"]].add(event["boss"])
+                elif kind == "pull_finished":
+                    last_wipe[key[0]] = key[1]
+                elif kind == "replay_published":
+                    published[event["replay_id"]] = (key, last_wipe.get(key[0]) == key[1])
                 elif kind == "review_started":
                     active[key] = at
                 elif kind == "review_finished":
@@ -99,6 +106,14 @@ def race_report(directory):
                     if event["phase"] == "review" and source in inputs:
                         inputs[source].add(start, end)
                         any_input.add(start, end)
+                        if source == "other_replay" and event.get("response_received") and cross_guild_review is None:
+                            reader = f"{key[0]}/{event['seat']}"
+                            for ref in event.get("source_ids", []):
+                                (owner, pull), wipe = published.get(ref, ((None, None), False))
+                                if (wipe and owner != key[0] and owner == event.get("source_guild")
+                                        and receipt.get("traces", {}).get(reader) == event.get("trace")):
+                                    cross_guild_review = {"guild": owner, "pull": pull, "replay_id": ref, "reader": reader}
+                                    break
                 elif kind == "seat_action":
                     if origin is not None:
                         observed_to = max(observed_to, event["finished"] - origin)
@@ -119,9 +134,30 @@ def race_report(directory):
         review.add(start, horizon)
         guild_seconds += max(0, horizon - start)
     has_log = log.is_file()
+    policy = receipt.get("policy")
+    evidence = receipt.get("policy_evidence") or {}
+    sample = None
+    if policy and receipt.get("action_sample") == "raid-action.json" and (directory / "raid-action.json").is_file():
+        raw_action = (directory / "raid-action.json").read_bytes()
+        action = json.loads(raw_action)
+        player = f"{action.get('guild')}/{action.get('seat')}"
+        key, _ = published.get(action.get("replay_id"), ((None, None), False))
+        if (sha256(raw_action).hexdigest() == receipt.get("action_sample_sha256")
+                and action.get("race_id") == receipt.get("race_id") and key == (action.get("guild"), action.get("pull"))
+                and action.get("trace") == receipt.get("traces", {}).get(player)
+                and all(action.get(k) == v for k, v in policy.items()) and action.get("cast")):
+            sample = {"seat": player, "replay_id": action["replay_id"], "spell_id": action["cast"]["spell_id"]}
+    seats = evidence.get("verified_seats", 0)
+    valid_run = status == "cleared" or (status == "censored" and receipt.get("reason") == "operator_stop")
+    pilot = {"seats": seats, "confirmed_cast": sample, "cross_guild_wipe_review": cross_guild_review,
+             "passed": bool(valid_run and scale == "test" and policy and seats == evidence.get("expected_seats") == 40
+                            and sample and cross_guild_review)}
     return {
         "race_id": receipt.get("race_id", directory.name), "scale": scale, "status": status,
-        "models": receipt.get("models"), "opening_snapshot": receipt.get("opening_snapshot"),
+        "policy": policy, "policy_evidence": receipt.get("policy_evidence"),
+        "controls": receipt.get("controls"), "pilot": pilot,
+        "models": receipt.get("models"), "requested_models": receipt.get("requested_models"),
+        "opening_snapshot": receipt.get("opening_snapshot"),
         "usage": receipt.get("usage"),
         "realm_ticks": receipt.get("realm_ticks"),
         "host_samples": "host.jsonl" if (directory / "host.jsonl").is_file() else None,

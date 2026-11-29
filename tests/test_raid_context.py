@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from uldir.policy import MODEL
+
 
 @unittest.skipUnless(importlib.util.find_spec("uldir_raid") and importlib.util.find_spec("verifiers"),
                      "install the native raid environment")
@@ -20,7 +22,7 @@ class RaidContextTests(unittest.IsolatedAsyncioTestCase):
         runtime = SimpleNamespace(write=AsyncMock())
         harness = RaidHarness(PrimeAgentHarnessConfig(id="uldir-raid"))
         with patch.object(PrimeAgentHarness, "prepare_acp", AsyncMock(return_value=config)):
-            await harness.prepare_acp(SimpleNamespace(model="Qwen/Qwen3-8B"), SimpleNamespace(id="seat"),
+            await harness.prepare_acp(SimpleNamespace(model=MODEL), SimpleNamespace(id="seat"),
                                       runtime, "http://endpoint/v1", "", [], None)
         settings = {p.rsplit("/", 1)[-1]: json.loads(data) for (p, data), _ in runtime.write.call_args_list}
         model, = settings["models.json"]["providers"]["uldir"]["models"]

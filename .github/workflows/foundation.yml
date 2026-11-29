@@ -42,7 +42,7 @@ jobs:
           .venv/bin/python -m uldir run --scale test --dry-run
           .venv/bin/python -m uldir run --scale real --dry-run
           .venv/bin/vf-run @ configs/uldir/pilot.toml --dry-run --output-dir "$RUNNER_TEMP/eval-config"
-          .venv/bin/vf-run @ configs/uldir/pilot.toml @ configs/uldir/qwen3.8-max.toml --dry-run --output-dir "$RUNNER_TEMP/max-config"
+          .venv/bin/vf-run @ configs/uldir/race.toml --dry-run --output-dir "$RUNNER_TEMP/raid-config"
           .venv/bin/python -m unittest discover -s tests -p 'test_*.py' -v
           uv run --isolated --frozen python -m uldir practice
       - name: Run the actual ACP seats through the Verifiers interceptor

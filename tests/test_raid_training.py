@@ -16,6 +16,52 @@ from uldir.scoreboard import BOSSES, MARKER
 @unittest.skipUnless(importlib.util.find_spec("verifiers") and importlib.util.find_spec("uldir_raid"),
                      "install the native training environment")
 class RaidPolicyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_policy_provenance_rejects_stale_routes_and_unlabelled_tokens(self):
+        import numpy as np
+        import os
+        from uldir.policy import CONTEXT_TOKENS, MODEL, PRECISION, REVISION
+        from uldir_raid.policy_evidence import observe_policy, policy_receipt
+
+        identity = dict(model=MODEL, served_model=MODEL, revision=REVISION, precision=PRECISION,
+                        context_tokens=CONTEXT_TOKENS, tokenizer_revision=REVISION, checkpoint_step=7,
+                        adapter_version="sha256:" + "b" * 64, capacity={"tensor_parallel_size": 8})
+        ctx = SimpleNamespace(model=MODEL, client=SimpleNamespace(type="train", base_url="router/v1"))
+        with patch.dict(os.environ, {"INFER_URLS": "router/v1", "ADMIN_URLS": "a/v1 b/v1"}):
+            with patch("uldir.inference.check_inference", return_value=identity) as probe:
+                opening = await observe_policy(ctx)
+                self.assertEqual({c.args[0] for c in probe.call_args_list}, {"a/v1", "b/v1"})
+            with patch("uldir.inference.check_inference", side_effect=[identity, {**identity, "checkpoint_step": 8}]):
+                with self.assertRaisesRegex(ValueError, "disagree"):
+                    await observe_policy(ctx)
+        span = SimpleNamespace(start=0, end=2, version="7")
+        node = SimpleNamespace(mask=np.ones(2, dtype=bool), weight_versions=[span], sampled=True)
+        call = SimpleNamespace(node=0, model=MODEL, error=None)
+        trace = SimpleNamespace(nodes=[node], id="0", info={"uldir_response_models": {MODEL: 1}},
+                                calls=[call], agent=SimpleNamespace(config=ctx))
+        roots = {("guild-0", 0): SimpleNamespace(trace=trace)}
+        self.assertIsNotNone(policy_receipt(roots, 1, opening, opening)[0])
+        self.assertIsNone(policy_receipt(roots, 2, opening, opening)[0])
+        self.assertIsNone(policy_receipt(roots, 1, opening, {**opening, "checkpoint_step": 8})[0])
+        node.weight_versions = [SimpleNamespace(start=1, end=2, version="7")]
+        self.assertIsNone(policy_receipt(roots, 1, opening, opening)[0])
+        node.weight_versions = [SimpleNamespace(start=0, end=1, version="7"),
+                                SimpleNamespace(start=1, end=2, version="8")]
+        self.assertIsNone(policy_receipt(roots, 1, opening, opening)[0])
+        frozen = {**opening, "mode": "frozen", "checkpoint_step": None, "adapter_version": "base"}
+        ctx.client.type = "eval"
+        trace.info.clear()  # A requested model alone cannot attest the provider reply.
+        self.assertIsNone(policy_receipt(roots, 1, frozen, frozen)[0])
+        from verifiers.v1 import TaskData
+        from verifiers.v1.utils.decorators import discover_decorated
+        from uldir_raid.taskset import FrozenRaidTask
+
+        hook, = discover_decorated(FrozenRaidTask(TaskData(name="mythic-uldir")), "intercept")
+        hook(SimpleNamespace(model="wrong-route"), trace)
+        self.assertIsNone(policy_receipt(roots, 1, frozen, frozen)[0])
+        trace.info.clear()
+        hook(SimpleNamespace(model=MODEL), trace)
+        self.assertIsNotNone(policy_receipt(roots, 1, frozen, frozen)[0])
+
     async def test_next_decision_times_delivered_review_observations(self):
         from uldir.forum import RaceArchive
         from uldir_raid.players import GuildPlayers
@@ -121,10 +167,18 @@ class RaidPolicyTests(unittest.IsolatedAsyncioTestCase):
         import verifiers.v1 as vf
         from verifiers.v1.configs.cli.run import RunnerConfig
         from verifiers.v1.trace import AgentInfo, ModelCall
-        from verifiers.v1.types import AssistantMessage, Usage
+        from verifiers.v1.types import AssistantMessage, Usage, UserMessage, WeightVersionSpan
         from verifiers.v1.utils.loaders import load_environment
         from uldir.forum import RaceArchive
         from uldir.race import CompletedPull
+        from uldir.race_report import race_report
+        from uldir.policy import MODEL, PRECISION, REVISION, CONTEXT_TOKENS
+
+        opening = dict(model=MODEL, served_model=MODEL, revision=REVISION, precision=PRECISION,
+                       context_tokens=CONTEXT_TOKENS, tokenizer_revision=REVISION, checkpoint_step=0,
+                       adapter_version="sha256:" + "b" * 64, mode="training", route="fixture", workers=["fixture"],
+                       capacity=[{"tensor_parallel_size": 8}])
+        wipe_ref, wipe_available = [], asyncio.Event()
 
         class Bridge:
             characters = tuple(f"character-{i}" for i in range(20))
@@ -137,62 +191,76 @@ class RaidPolicyTests(unittest.IsolatedAsyncioTestCase):
 
             async def wait_pull(self, observer):
                 self.attempts += 1
-                if self.name == "guild-1":
+                if self.name == "guild-1" and self.attempts > 1:
                     await asyncio.Future()
                 await asyncio.gather(*(event.wait() for event in self.moved))
+                if self.name == "guild-0":
+                    await wipe_available.wait()
+                await asyncio.sleep(.005)  # Allow cast confirmations to reach the guild.
                 for event in self.moved:
                     event.clear()
                 boss = BOSSES[self.attempts - 1]
                 self.last_terminal_unix_ms = self.attempts * 100 + 1
                 lines = tuple(MARKER + json.dumps({"v": 1, "map": 1861, "difficulty": 16, "instance": 4,
-                                                   "boss": boss, "state": state, "tick_ms": self.attempts * 100 + i})
-                              for i, state in enumerate(("in_progress", "done")))
+                                                   "boss": boss, "state": state, "unix_ms": self.attempts * 100 + i,
+                                                   "tick_ms": self.attempts * 100 + i}) for i, state in
+                              enumerate(("in_progress", "done" if self.name == "guild-0" else "fail")))
                 for line in lines:
                     observer(line)
-                return CompletedPull(lines, ({"elapsed_ms": 0, "message": "player spell cast"},))
+                return CompletedPull(lines, tuple({"elapsed_ms": 0, "character": c, "type": "spell_cast",
+                                                   "data": {"source_guid": c, "spell_id": 123}}
+                                                  for c in self.characters))
 
             def audit(self, cutoff, guild):
-                if cutoff != 801 or guild["pulls_completed"] != (8 if self.name == "guild-0" else 0):
+                if cutoff != 801 or guild["pulls_completed"] != (8 if self.name == "guild-0" else 1):
                     raise ValueError("unexpected final realm state")
 
             async def observe(self, seat):
-                return {"character": self.characters[seat]}
+                return {"character": self.characters[seat], "state": {"guid": self.characters[seat]}}
 
             async def act(self, seat, lua):
-                if self.name == "guild-1":
-                    # This guild is still attempting its first boss when the other guild clears.
-                    await asyncio.sleep(.02)
                 self.moved[seat].set()
-                return "moved"
+                return {"result": {"confirmed": True, "event": {"type": "spell_cast", "t": self.attempts * 100,
+                                    "data": {"source_guid": self.characters[seat], "spell_id": 123}}}}
 
         class Agent:
             def __init__(self):
                 self.traces = []
+                self.ctx = SimpleNamespace(sampling=SimpleNamespace(model_dump=lambda **kw: {}))
 
             @asynccontextmanager
             async def interaction(self, player):
                 trace = vf.Trace.model_construct(
                     id=str(len(self.traces)), nodes=[], ok=True,
-                    agent=AgentInfo.model_construct(name="raider", trainable=True))
+                    agent=AgentInfo.model_construct(name="raider", trainable=True,
+                          config=SimpleNamespace(client=SimpleNamespace(type="train", base_url="fixture"))))
                 self.traces.append(trace)
                 usage = Usage(prompt_tokens=5, cached_input_tokens=3, completion_tokens=2)
-                trace.calls.append(ModelCall(model="fixture", usage=usage if len(self.traces) % 2 else None))
                 reviewed = set()
+                watches = player.data.system_prompt.startswith("Guild guild-0, seat 0,")
+                other_guild = player.data.system_prompt.startswith("Guild guild-1,")
 
                 async def turn(payload):
                     view = json.loads(payload)
+                    if other_guild and view["pull"] > 1:
+                        await asyncio.Future()
                     await asyncio.sleep(.001)
                     if view["phase"] == "play":
-                        action = {"action": "lua", "code": "move()"}
-                    elif view["pull"] not in reviewed:
+                        action = {"action": "lua", "code": "return spells.cast(123)"}
+                    elif watches and view["pull"] == 1 and view["pull"] not in reviewed:
                         reviewed.add(view["pull"])
-                        action = {"action": "replay", "replay_id": view["own_replay"]}
+                        action = {"action": "replay", "replay_id": wipe_ref[0]}
                     else:
                         action = {"action": "ready"}
                     text = json.dumps(action)
+                    parent = len(trace.nodes)
+                    trace.nodes.append(vf.MessageNode.model_construct(message=UserMessage(content=payload),
+                                       token_ids=np.array([10]), mask=np.array([False])))
+                    trace.calls.append(ModelCall(model=MODEL, node=len(trace.nodes), usage=usage))
                     trace.nodes.append(vf.MessageNode.model_construct(
-                        message=AssistantMessage(content=text), sampled=True, token_ids=np.array([1]),
-                        mask=np.array([True]), logprobs=np.array([-1.])))
+                        parent=parent, message=AssistantMessage(content=text), sampled=True, token_ids=np.array([11, 12]),
+                        mask=np.array([False, True]), logprobs=np.array([-1.]),
+                        weight_versions=[WeightVersionSpan(version="0", start=0, end=1)]))
                     return SimpleNamespace(terminated=False, last_reply=text)
 
                 yield SimpleNamespace(trace=trace, turn=turn)
@@ -205,18 +273,32 @@ class RaidPolicyTests(unittest.IsolatedAsyncioTestCase):
         bridges = {name: Bridge(name) for name in ("guild-0", "guild-1")}
         with TemporaryDirectory() as root:
             folder = Path(root)
-            with RaceArchive(folder / "board", "forum") as board:
+            with RaceArchive(folder / "board", "forum") as board, patch("uldir_raid.env.observe_policy", return_value=opening):
                 events = []
+                def log(event):
+                    events.append(event)
+                    if event["event"] == "replay_published" and event["guild"] == "guild-1":
+                        wipe_ref.append(event["replay_id"])
+                        wipe_available.set()
+
                 await asyncio.wait_for(env._run_players(next(iter(env.taskset)), SimpleNamespace(raider=agent),
-                                                        bridges, board, {}, events.append, folder, "test"), 45)
+                                                        bridges, board, {}, log, folder, "test", opening), 45)
                 result = json.loads((folder / "result.json").read_text())
+                (folder / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+                self.assertTrue(race_report(folder)["pilot"]["passed"])
+                sample = json.loads((folder / "raid-action.json").read_text())
+                self.assertEqual((sample["prompt_token_ids"], sample["action_token_ids"]), ([10, 11], [12]))
+                self.assertEqual(json.loads(sample["messages"][0]["content"])["player"]["character"],
+                                 sample["cast"]["character"])
         self.assertEqual((result["status"], result["winner"]), ("cleared", "guild-0"))
         self.assertEqual(len(result["traces"]), 40)
         self.assertEqual(result["opening_snapshot"], "a" * 64)
-        self.assertEqual(result["models"], ["fixture"])
-        self.assertEqual(result["usage"], {"model_calls": 40, "calls_with_usage": 20,
-                                          "calls_with_cache_usage": 20, "input_tokens": 160,
-                                          "cached_input_tokens": 60, "completion_tokens": 40})
+        self.assertEqual(result["models"], [MODEL])
+        self.assertEqual(result["policy"]["adapter_version"], opening["adapter_version"])
+        calls = sum(len(t.calls) for t in agent.traces)
+        self.assertEqual(result["usage"], {"model_calls": calls, "calls_with_usage": calls,
+                                          "calls_with_cache_usage": calls, "input_tokens": 8 * calls,
+                                          "cached_input_tokens": 3 * calls, "completion_tokens": 2 * calls})
         self.assertTrue(all(t.reward == result["reward"] for t in agent.traces))
         self.assertTrue(result["training_roster_complete"])
         self.assertEqual(result["reward"], -result["elapsed_seconds"] / 3600)

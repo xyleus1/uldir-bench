@@ -26,6 +26,8 @@ jobs:
         run: |
           .venv/bin/python -m uldir train --scale test --dry-run
           .venv/bin/python -m uldir train --scale real --dry-run
+          .venv/bin/python -m unittest discover -s tests -p 'test_flagship_training.py' -v
+          .venv/bin/python -m unittest discover -s tests -p 'test_policy_qualification.py' -v
           .venv/bin/python -m unittest discover -s tests -p 'test_raid_training.py' -v
           .venv/bin/python -m unittest discover -s tests -p 'test_training_native.py' -k PinnedTrainer -v
   realm:
