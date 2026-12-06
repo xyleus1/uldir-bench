@@ -68,18 +68,22 @@ local function render()
     -- A loading screen may hide the UI for several seconds. Hold the opening
     -- frame until the external reader has actually seen it and pressed Enter.
     if head > 1 and not screenReady then return end
-    local first, n, entries = head, 0, {}
-    while head <= tail and n+#queue[head]+1 < 1840 do
-        local entry=queue[head]
+    local first, entryBytes, entries = head, 0, {}
+    while head <= tail and entryBytes + #queue[head] + 1 < 1840 do
+        local entry = queue[head]
         entries[#entries+1] = entry
-        n = n+#entry+1
-        queue[head]=nil
-        head=head+1
+        entryBytes = entryBytes + #entry + 1
+        queue[head] = nil
+        head = head + 1
     end
     local body = "["..json(sid)..","..first..",["..table.concat(entries,",").."]]"
-    local a,b=0,0
-    for i=1,#body do a=(a+body:byte(i))%255; b=(b+a)%255 end
-    local packet = "UB8"..string.char(math.floor(#body/256),#body%256,a,b)..body
+    local checksum, rollingChecksum = 0, 0
+    for i=1,#body do
+        checksum = (checksum + body:byte(i)) % 255
+        rollingChecksum = (rollingChecksum + checksum) % 255
+    end
+    local header = string.char(math.floor(#body/256), #body%256, checksum, rollingChecksum)
+    local packet = "UB8"..header..body
     for j=1,#packet do
         local v=packet:byte(j)
         local i=(j-1)*3

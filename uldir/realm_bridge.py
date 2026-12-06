@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from wow import Player, RPCError
 
-from .race import CompletedPull, SEATS
+from .race import CompletedPull, SEATS, pull_timing_ms
 from .scoreboard import MARKER, score_realm
 
 
@@ -55,13 +55,19 @@ class RealmBridge:
             return None
         return {"samples": self.tick_count, "mean_ms": self.tick_ms / self.tick_count, "max_ms": self.longest_tick}
 
+    @property
+    def lease_path(self):
+        return self.log.with_name(self.log.name + ".uldir-lease")
+
+    def check_fresh_log(self, stream):
+        # A copied manifest still points to a used realm if its judge log contains a pull.
+        if any(row.startswith(MARKER.encode()) for row in stream):
+            raise ValueError(f"{self.guild}: judge log already contains an encounter")
+
     async def prepare(self):
         """Verify the private client identity handshake and the fresh judge log before play."""
         self.stream = self.log.open("rb")
-        # A staged database can be reused only after a complete entrance reset.
-        # Reject prior progress even if the manifest has been copied or renamed.
-        if any(row.startswith(MARKER.encode()) for row in self.stream):
-            raise ValueError(f"{self.guild}: judge log already contains an encounter")
+        self.check_fresh_log(self.stream)
 
         def connect(player):
             required = {"character": player.character, "guild": self.guild, "build": BUILD,
@@ -128,15 +134,18 @@ class RealmBridge:
                 self.tick_ms += sample["elapsed_ms"]
                 self.tick_count += sample["ticks"]
                 self.longest_tick = max(self.longest_tick, sample["max_ms"])
-            if row.startswith(MARKER.encode()):
-                line = row.decode().rstrip("\r\n")
-                if line == self.last_transition:
-                    continue
-                record = json.loads(line[len(MARKER):])
-                if type(record.get("unix_ms")) is not int or record["unix_ms"] < 0:
-                    raise ValueError("update the native realm patch to provide unix_ms for the replay")
-                self.last_transition = line
-                return line, record, position
+                continue
+            if not row.startswith(MARKER.encode()):
+                continue
+            line = row.decode().rstrip("\r\n")
+            if line == self.last_transition:
+                continue
+            record = json.loads(line[len(MARKER):])
+            stamp = record.get("unix_ms")
+            if type(stamp) is not int or stamp < 0:
+                raise ValueError("update the native realm patch to provide unix_ms for the replay")
+            self.last_transition = line
+            return line, record, position
 
     def _seat_clip(self, seat, start, end):
         player = self.players[seat]
@@ -147,22 +156,27 @@ class RealmBridge:
         if (not isinstance(mark, dict) or type(mark.get("through_ms")) is not int
                 or mark["through_ms"] < end or type(mark.get("last_seq")) is not int or mark["last_seq"] < seq):
             raise ValueError(f"{self.guild}/{player.character}: invalid end-of-pull event watermark")
+        last_seq = mark["last_seq"]
         events = []
-        while seq < mark["last_seq"]:
-            limit = min(mark["last_seq"] - seq, PAGE)
+        while seq < last_seq:
+            limit = min(last_seq - seq, PAGE)
             page = player.events(since=seq, limit=limit)
             if not isinstance(page, list) or not page or len(page) > limit:
                 raise ValueError("incomplete player replay at the acknowledged watermark")
             for event in page:
                 if type(event.get("seq")) is not int or event["seq"] != seq + 1 or type(event.get("t")) is not int:
                     raise ValueError(f"{self.guild}/{player.character}: gap in the player event stream")
-                if event["t"] > end:
+                stamp = event["t"]
+                if stamp > end:
                     self.cursors[seat] = seq
                     return events
                 seq = event["seq"]
-                if event["t"] >= start and event["type"] in PUBLIC_TYPES:
-                    events.append({"elapsed_ms": event["t"] - start, "character": player.character,
-                                   "type": event["type"], "data": event.get("data")})
+                if stamp < start:
+                    continue
+                kind = event["type"]
+                if kind in PUBLIC_TYPES:
+                    events.append({"elapsed_ms": stamp - start, "character": player.character,
+                                   "type": kind, "data": event.get("data")})
         self.cursors[seat] = seq
         return events
 
@@ -211,19 +225,21 @@ class RealmBridge:
         """An in-review guild may never call wait_pull again. Check its journal independently."""
         if not os.path.samestat(self.log.stat(), os.fstat(self.stream.fileno())):
             raise RuntimeError(f"{self.guild}: judge log was replaced before verification")
-        active = set()
+        active = {}
         seen = set()
         finished = 0
+        overtime_ms = 0
 
         def at_cutoff(src):
-            nonlocal finished
+            nonlocal finished, overtime_ms
             for row in src:
                 if not row.startswith(MARKER):
                     continue
                 if not row.endswith("\n"):
                     raise RuntimeError(f"{self.guild}: incomplete judge record at audit")
                 event = json.loads(row[len(MARKER):])
-                if event["unix_ms"] > cutoff:
+                stamp = event["unix_ms"]
+                if stamp > cutoff:
                     continue
                 key = (event["instance"], event["boss"])
                 state = event["state"]
@@ -232,9 +248,10 @@ class RealmBridge:
                     continue
                 seen.add(identity)
                 if state == "in_progress":
-                    active.add(key)
+                    active[key] = stamp
                 elif key in active and state in ("fail", "not_started", "done"):
-                    active.remove(key)
+                    _, overtime = pull_timing_ms(event["boss"], active.pop(key), stamp)
+                    overtime_ms += overtime
                     finished += 1
                 yield row
 
@@ -243,7 +260,7 @@ class RealmBridge:
         observed = {k: v for k, v in scored["lockouts"].items() if v}
         credited = {k: v for k, v in expected["lockouts"].items() if v}
         if (scored["pulls_started"] != expected["pulls_started"] or finished != expected["pulls_completed"]
-                or observed != credited):
+                or observed != credited or overtime_ms != expected["overtime_ms"]):
             raise RuntimeError(f"{self.guild}: native journal and credited pulls differ at first clear")
 
     def close(self):
@@ -324,7 +341,7 @@ def lease_realms(source, guild_count):
         try:
             try:
                 for bridge in bridges.values():
-                    marker = bridge.log.with_name(bridge.log.name + ".uldir-lease")
+                    marker = bridge.lease_path
                     with marker.open("x") as handle:
                         claims.append(marker)
                         handle.write(f"{os.getpid()} {path.name}\n")

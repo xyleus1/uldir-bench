@@ -1,3 +1,4 @@
+from hashlib import sha256
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,6 +9,35 @@ from uldir.scoreboard import BOSSES
 
 
 class RaceReportTests(unittest.TestCase):
+    def test_confirmed_cast_matches_published_pull_and_trace(self):
+        policy = {"served_model": "raider-checkpoint"}
+        sample = {"race_id": "race-one", "guild": "a", "seat": 0, "pull": 1, "replay_id": "clip-one",
+                  "trace": "trace-one", "cast": {"spell_id": 100}, **policy}
+        receipt = {"status": "censored", "reason": "operator_stop", "race_id": "race-one", "policy": policy,
+                   "action_sample": "raid-action.json", "traces": {"a/0": "trace-one"}}
+        published = {"event": "replay_published", "guild": "a", "pull": 1, "replay_id": "clip-one"}
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "events.jsonl").write_text(json.dumps(published) + "\n", encoding="utf-8")
+
+            def save_action(action):
+                raw = json.dumps(action).encode()
+                (path / "raid-action.json").write_bytes(raw)
+                receipt["action_sample_sha256"] = sha256(raw).hexdigest()
+                (path / "result.json").write_text(json.dumps(receipt), encoding="utf-8")
+
+            save_action(sample)
+            self.assertEqual(race_report(path)["pilot"]["confirmed_cast"],
+                             {"seat": "a/0", "replay_id": "clip-one", "spell_id": 100})
+            (path / "raid-action.json").write_text(json.dumps(sample, indent=2), encoding="utf-8")
+            self.assertIsNone(race_report(path)["pilot"]["confirmed_cast"])
+
+            for field, value in (("trace", "trace-two"), ("pull", 2), ("served_model", "another-model")):
+                with self.subTest(field=field):
+                    save_action({**sample, field: value})
+                    self.assertIsNone(race_report(path)["pilot"]["confirmed_cast"])
+
     def test_overlapping_guild_reviews_and_distinct_artifacts(self):
         def phase(event, guild, sec):
             return {"event": event, "seconds": sec, "absolute_monotonic": 100 + sec, "guild": guild, "pull": 1}
@@ -45,6 +75,65 @@ class RaceReportTests(unittest.TestCase):
         self.assertEqual((row["review_phase_guild_seconds"], row["review_phase_wall_seconds"]), (20, 12))
         self.assertEqual(row["artifact_decision_wall_seconds"], 8)
         self.assertIsNone(row["review_input_wall_seconds"])  # Older event logs lack observation timing.
+        self.assertEqual(row["reward"], -15 / 3600)
+        self.assertIsNone(row["encounters"])
+
+    def test_censored_race_reports_milestones_and_overtime_without_a_final_reward(self):
+        version = "boss-progress-overtime-v1"
+
+        def finished(guild, pull, boss, at, duration, baseline, reward, *, killed=True, overtime=0, points=1):
+            return {"event": "pull_finished", "seconds": at, "guild": guild, "pull": pull, "instance": 1,
+                    "boss": boss, "killed": killed, "duration_seconds": duration, "baseline_seconds": baseline,
+                    "overtime_seconds": overtime, "boss_points": points, "cumulative_reward": reward}
+
+        loss = 1 / 120
+        events = [{"event": "race_started", "scale": "test", "seconds": 0, "reward_version": version},
+                  finished("a", 1, "taloc", 500, 475, 415, -loss, killed=False, overtime=60, points=0),
+                  finished("a", 2, "taloc", 1000, 410, 415, 1 - loss),
+                  finished("b", 1, "taloc", 1500, 395, 415, 1 - loss, points=0),
+                  finished("a", 3, "mother", 1910, 305, 305, 2 - loss),
+                  {"event": "pull_started", "seconds": 2000, "guild": "a", "pull": 4, "boss": "vectis"}]
+        receipt = {"status": "censored", "elapsed_seconds": 2000, "reward": None,
+                   "controls": {"reward_version": version}}
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
+            (path / "result.json").write_text(json.dumps(receipt))
+            row = race_report(path)
+
+        self.assertEqual(row["reward_version"], version)
+        self.assertFalse(row["verified_clear"])
+        self.assertIsNone(row["reward"])
+        self.assertEqual(row["observed_reward"], 2 - loss)
+        self.assertEqual(row["milestone_seconds"], [1000, 1910])
+        self.assertEqual(row["progress_at_seconds"], {"1800": 1, "3600": None, "7200": None})
+        self.assertEqual(row["encounters"], {
+            "taloc": {"baseline_seconds": 415, "kill_duration_seconds": [410, 395], "completed_wipes": 1,
+                      "overtime_seconds": 60},
+            "mother": {"baseline_seconds": 305, "kill_duration_seconds": [305], "completed_wipes": 0,
+                       "overtime_seconds": 0},
+        })
+
+    def test_verified_clear_remains_at_eight_after_the_race_ends(self):
+        version = "boss-progress-overtime-v1"
+        events = [{"event": "race_started", "scale": "test", "seconds": 0, "reward_version": version}]
+        baselines = (415, 305, 290, 560, 485, 215, 560, 535)
+        for pull, (boss, baseline) in enumerate(zip(BOSSES, baselines, strict=True), 1):
+            events.append({"event": "pull_finished", "seconds": 600 * pull, "guild": "a", "pull": pull,
+                           "instance": 1, "boss": boss, "killed": True, "duration_seconds": baseline,
+                           "baseline_seconds": baseline, "overtime_seconds": 0, "boss_points": 1,
+                           "cumulative_reward": pull})
+        receipt = {"status": "cleared", "winner": "a", "elapsed_seconds": 4800, "reward": 8,
+                   "guilds": {"a": {"lockouts": {"1": BOSSES}}}}
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
+            (path / "result.json").write_text(json.dumps(receipt))
+            row = race_report(path)
+
+        self.assertTrue(row["verified_clear"])
+        self.assertEqual(row["reward"], 8)
+        self.assertEqual(row["progress_at_seconds"], {"1800": 3, "3600": 6, "7200": 8})
 
     def test_review_requests_count_once_per_source_and_stop_at_first_clear(self):
         start = {"event": "race_started", "scale": "test", "seconds": 0, "absolute_monotonic": 100,

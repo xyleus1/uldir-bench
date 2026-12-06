@@ -51,19 +51,28 @@ def timestamp(value):
 
 def build(reports):
     opening = reports[OPENING]
-    characters = {r["character"]["id"]: r["character"] for r in opening["roster"]}
+    characters = {row["character"]["id"]: row["character"] for row in opening["roster"]}
     if set(characters) != set(SEATS) - {GINGI}:
         raise ValueError("The opening roster has changed. Reconcile it with the Taloc film.")
-    characters[GINGI] = next(r["character"] for r in reports[GINGI_LINK]["roster"]
-                             if r["character"]["id"] == GINGI)
+    characters[GINGI] = next(row["character"] for row in reports[GINGI_LINK]["roster"]
+                            if row["character"]["id"] == GINGI)
     candidates = {cid: [] for cid in SEATS}
     for key, report in reports.items():
         for row in report["roster"]:
             character = row["character"]
             gear = character.get("items")
             cid = character["id"]
-            if cid in candidates and gear and timestamp(gear["created_at"]) < CUTOFF:
-                candidates[cid].append((key, gear))
+            if cid not in candidates or not gear:
+                continue
+            created_at = timestamp(gear["created_at"])
+            if created_at < CUTOFF:
+                candidates[cid].append((created_at, key, gear))
+
+    def observation_rank(observation):
+        created_at, report_key, _ = observation
+        defeated_at = timestamp(reports[report_key]["kill"]["defeatedAt"])
+        # On a tie, prefer the opening report, then the earliest kill.
+        return created_at, report_key == OPENING, -defeated_at.timestamp(), report_key
 
     records = [{"type": "scope", "video": VIDEO, "frame": FRAME,
                 "opening_report": report_url(OPENING),
@@ -72,20 +81,17 @@ def build(reports):
                 "equipment_cutoff_exclusive_utc": CUTOFF.isoformat()}]
     for number, cid in enumerate(SEATS, 1):
         character = characters[cid]
-        source = GINGI_LINK if cid == GINGI else OPENING
+        inferred_identity = cid == GINGI
+        source = GINGI_LINK if inferred_identity else OPENING
         seat = {"type": "seat", "seat": number, "character_id": cid,
                 "name": character["name"].removesuffix(f"-{cid}"),
                 "class": character["class"]["name"], "roster_source": report_url(source),
-                "identity": "inferred_from_hunter_hud_and_mother" if cid == GINGI else "opening_roster",
+                "identity": "inferred_from_hunter_hud_and_mother" if inferred_identity else "opening_roster",
                 "equipment_observation": None}
         records.append(seat)
         if not candidates[cid]:
             continue
-        # Use one dated set; prefer the opening report on ties, then the earliest kill.
-        key, gear = max(candidates[cid], key=lambda pair: (
-            timestamp(pair[1]["created_at"]), pair[0] == OPENING,
-            -timestamp(reports[pair[0]]["kill"]["defeatedAt"]).timestamp(), pair[0],
-        ))
+        _, key, gear = max(candidates[cid], key=observation_rank)
         seat["equipment_observation"] = {
             "source": report_url(key), "created_at": gear["created_at"],
             "item_level_equipped": gear["item_level_equipped"],

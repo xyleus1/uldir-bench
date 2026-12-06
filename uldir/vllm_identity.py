@@ -11,11 +11,6 @@ import re
 from secrets import compare_digest
 
 
-def _files(path):
-    # The pinned Prime filesystem broadcaster writes one PEFT safetensors file.
-    return (path / "adapter_config.json", path / "adapter_model.safetensors")
-
-
 def _signature(files):
     return tuple((s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for s in
                  (f.stat() for f in files))
@@ -35,7 +30,9 @@ def _digest(files, signature):
 
 
 def adapter_digest(path):
-    files = _files(Path(path))
+    root = Path(path)
+    # The pinned Prime broadcaster writes one PEFT safetensors file.
+    files = (root / "adapter_config.json", root / "adapter_model.safetensors")
     return _digest(files, _signature(files))
 
 

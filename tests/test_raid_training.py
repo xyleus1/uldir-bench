@@ -1,7 +1,7 @@
 """Full-race policy interface and optimizer checks using controlled seat and realm I/O."""
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 import importlib.util
 import json
 from pathlib import Path
@@ -164,8 +164,9 @@ class RaidPolicyTests(unittest.IsolatedAsyncioTestCase):
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)
 
-    async def test_forty_persistent_seats_receive_the_same_native_reward(self):
-        asyncio.get_running_loop().set_debug(False)
+    async def _run_shared_reward_race(self, ending):
+        loop = asyncio.get_running_loop()
+        loop.set_debug(False)
         import numpy as np
         import verifiers.v1 as vf
         from verifiers.v1.configs.cli.run import RunnerConfig
@@ -176,12 +177,18 @@ class RaidPolicyTests(unittest.IsolatedAsyncioTestCase):
         from uldir.race import CompletedPull
         from uldir.race_report import race_report
         from uldir.policy import MODEL, PRECISION, REVISION, CONTEXT_TOKENS
+        from uldir_raid.policy_evidence import save_action
 
         opening = dict(model=MODEL, served_model=MODEL, revision=REVISION, precision=PRECISION,
                        context_tokens=CONTEXT_TOKENS, tokenizer_revision=REVISION, checkpoint_step=0,
                        adapter_version="sha256:" + "b" * 64, mode="training", route="fixture", workers=["fixture"],
                        capacity=[{"tensor_parallel_size": 8}])
         wipe_ref, wipe_available = [], asyncio.Event()
+        rewards_before_replay = []
+        first_kill_replay = asyncio.Event()
+
+        class FixtureFailure(RuntimeError):
+            pass
 
         class Bridge:
             characters = tuple(f"character-{i}" for i in range(20))
@@ -192,9 +199,12 @@ class RaidPolicyTests(unittest.IsolatedAsyncioTestCase):
                 self.attempts = 0
                 self.moved = [asyncio.Event() for _ in self.characters]
 
+            async def prepare(self):
+                pass
+
             async def wait_pull(self, observer):
                 self.attempts += 1
-                if self.name == "guild-1" and self.attempts > 1:
+                if self.attempts > 1 and (self.name == "guild-1" or ending == "time_cap"):
                     await asyncio.Future()
                 await asyncio.gather(*(event.wait() for event in self.moved))
                 if self.name == "guild-0":
@@ -203,20 +213,28 @@ class RaidPolicyTests(unittest.IsolatedAsyncioTestCase):
                 for event in self.moved:
                     event.clear()
                 boss = BOSSES[self.attempts - 1]
-                self.last_terminal_unix_ms = self.attempts * 100 + 1
+                won = self.name == "guild-0"
+                start_ms = 500_000 + self.attempts * 100 if won else 100
+                self.last_terminal_unix_ms = start_ms + (1 if won else 475_000)
+                transitions = (("in_progress", start_ms), ("done" if won else "fail", self.last_terminal_unix_ms))
                 lines = tuple(MARKER + json.dumps({"v": 1, "map": 1861, "difficulty": 16, "instance": 4,
-                                                   "boss": boss, "state": state, "unix_ms": self.attempts * 100 + i,
-                                                   "tick_ms": self.attempts * 100 + i}) for i, state in
-                              enumerate(("in_progress", "done" if self.name == "guild-0" else "fail")))
+                                                   "boss": boss, "state": state, "unix_ms": stamp,
+                                                   "tick_ms": stamp}) for state, stamp in transitions)
                 for line in lines:
                     observer(line)
+                rewards_before_replay.append(tuple(trace.reward for trace in agent.traces))
+                if ending == "replay_failure" and self.name == "guild-0":
+                    raise FixtureFailure("replay collection failed")
                 return CompletedPull(lines, tuple({"elapsed_ms": 0, "character": c, "type": "spell_cast",
                                                    "data": {"source_guid": c, "spell_id": 123}}
                                                   for c in self.characters))
 
             def audit(self, cutoff, guild):
-                if cutoff != 801 or guild["pulls_completed"] != (8 if self.name == "guild-0" else 1):
+                expected = (8, 0) if self.name == "guild-0" else (1, 60_000)
+                if cutoff != 500_801 or (guild["pulls_completed"], guild["overtime_ms"]) != expected:
                     raise ValueError("unexpected final realm state")
+                if ending == "audit_failure" and self.name == "guild-0":
+                    raise FixtureFailure("realm audit failed")
 
             async def observe(self, seat):
                 return {"character": self.characters[seat], "state": {"guid": self.characters[seat]}}
@@ -268,68 +286,148 @@ class RaidPolicyTests(unittest.IsolatedAsyncioTestCase):
 
                 yield SimpleNamespace(trace=trace, turn=turn)
 
-        env = load_environment(RunnerConfig(env={"taskset": {"id": "uldir-raid"}}).env)
+        env_config = {"taskset": {"id": "uldir-raid"}}
+        if ending == "time_cap":
+            env_config.update(time_cap_seconds=3, arm="private")
+        env = load_environment(RunnerConfig(env=env_config).env)
         self.assertEqual(env.config.scale, "test")
         self.assertIsNone(env.config.max_concurrent_agents)
         self.assertIsNone(env.config.timeout.episode)
         agent = Agent()
         bridges = {name: Bridge(name) for name in ("guild-0", "guild-1")}
-        with TemporaryDirectory() as root:
-            folder = Path(root)
-            with RaceArchive(folder / "board", "forum") as board, patch("uldir_raid.env.observe_policy", return_value=opening):
-                events = []
-                def log(event):
-                    events.append(event)
-                    if event["event"] == "replay_published" and event["guild"] == "guild-1":
-                        wipe_ref.append(event["replay_id"])
-                        wipe_available.set()
+        finish_pull = RaceArchive.finish_raid_pull
 
-                await asyncio.wait_for(env._run_players(next(iter(env.taskset)), SimpleNamespace(raider=agent),
-                                                        bridges, board, {}, log, folder, "test", opening), 45)
-                result = json.loads((folder / "result.json").read_text())
-                (folder / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
-                self.assertTrue(race_report(folder)["pilot"]["passed"])
-                sample = json.loads((folder / "raid-action.json").read_text())
-                self.assertEqual((sample["prompt_token_ids"], sample["action_token_ids"]), ([10, 11], [12]))
-                self.assertEqual(json.loads(sample["messages"][0]["content"])["player"]["character"],
-                                 sample["cast"]["character"])
+        def publish(archive, generation, guild, pull, **encounter):
+            replay = finish_pull(archive, generation, guild, pull, **encounter)
+            if guild == "guild-1":
+                loop.call_soon_threadsafe(wipe_ref.append, replay)
+                loop.call_soon_threadsafe(wipe_available.set)
+            else:
+                loop.call_soon_threadsafe(first_kill_replay.set)
+            return replay
+
+        artifact_error = FixtureFailure("could not save action evidence") if ending == "artifact_failure" else None
+        with (TemporaryDirectory() as root,
+              patch.dict("os.environ", {"ULDIR_RUNS": root, "ULDIR_REALMS": "fixture", "ULDIR_MANUALS": ""}),
+              patch("uldir.realm_bridge.lease_realms", return_value=nullcontext(bridges)),
+              patch("uldir_raid.env.observe_policy", return_value=opening),
+              patch("uldir_raid.env.save_action", wraps=save_action, side_effect=artifact_error),
+              patch.object(RaceArchive, "finish_raid_pull", publish)):
+            race = env.run(next(iter(env.taskset)), SimpleNamespace(raider=agent))
+            if ending == "operator_stop":
+                running = asyncio.create_task(race)
+                try:
+                    await asyncio.wait_for(first_kill_replay.wait(), 10)
+                finally:
+                    running.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await asyncio.wait_for(running, 10)
+            elif ending not in ("cleared", "time_cap"):
+                try:
+                    await asyncio.wait_for(race, 45)
+                except* FixtureFailure:
+                    pass
+                else:
+                    self.fail(f"race survived {ending}")
+            else:
+                await asyncio.wait_for(race, 45)
+            folder, = Path(root).iterdir()
+            result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+            events = [json.loads(line) for line in (folder / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+            report = race_report(folder)
+            sample_path = folder / "raid-action.json"
+            sample = json.loads(sample_path.read_text(encoding="utf-8")) if sample_path.exists() else None
+        return result, report, sample, events, agent.traces, rewards_before_replay
+
+    def _assert_encounter_rewards(self, events, rewards_before_replay):
+        encounters = [event for event in events if event["event"] == "pull_finished"]
+        self.assertTrue(encounters)
+        self.assertEqual(len(encounters), len(rewards_before_replay))
+        previous_reward = 0.0
+        for i, (event, seat_rewards) in enumerate(zip(encounters, rewards_before_replay, strict=True)):
+            expected = i - 60 / 7200
+            self.assertAlmostEqual(event["reward_delta"], expected - previous_reward, places=12)
+            self.assertAlmostEqual(event["cumulative_reward"], expected, places=12)
+            self.assertEqual(event["boss_points"], int(i > 0))
+            self.assertEqual(event["overtime_seconds"], 0 if i else 60)
+            self.assertEqual(seat_rewards, (event["cumulative_reward"],) * 40)
+            previous_reward = expected
+        return encounters
+
+    async def test_forty_persistent_seats_receive_the_same_native_reward(self):
+        from uldir.policy import MODEL
+
+        result, report, sample, events, traces, rewards_before_replay = await self._run_shared_reward_race("cleared")
+        encounters = self._assert_encounter_rewards(events, rewards_before_replay)
+        self.assertEqual([event["killed"] for event in encounters], [False] + [True] * 8)
+        self.assertAlmostEqual(sum(event["reward_delta"] for event in encounters), result["reward"], places=12)
+        self.assertTrue(report["pilot"]["passed"])
+        self.assertEqual((sample["prompt_token_ids"], sample["action_token_ids"]), ([10, 11], [12]))
+        self.assertEqual(json.loads(sample["messages"][0]["content"])["player"]["character"],
+                         sample["cast"]["character"])
         self.assertEqual((result["status"], result["winner"]), ("cleared", "guild-0"))
         self.assertEqual(len(result["traces"]), 40)
         self.assertEqual(result["opening_snapshot"], "a" * 64)
         self.assertEqual(result["models"], [MODEL])
-        self.assertEqual(result["policy"]["adapter_version"], opening["adapter_version"])
-        calls = sum(len(t.calls) for t in agent.traces)
+        self.assertEqual(result["policy"]["adapter_version"], "sha256:" + "b" * 64)
+        self.assertEqual(result["controls"]["reward_version"], "boss-progress-overtime-v1")
+        for trace in traces:
+            identity = trace.info["uldir_race"]
+            self.assertEqual((identity["status"], identity["checkpoint_step"], identity["adapter_version"]),
+                             ("cleared", 0, result["policy"]["adapter_version"]))
+        calls = sum(len(t.calls) for t in traces)
         self.assertEqual(result["usage"], {"model_calls": calls, "calls_with_usage": calls,
                                           "calls_with_cache_usage": calls, "input_tokens": 8 * calls,
                                           "cached_input_tokens": 3 * calls, "completion_tokens": 2 * calls})
-        self.assertTrue(all(t.reward == result["reward"] for t in agent.traces))
+        self.assertEqual([t.reward for t in traces], [result["reward"]] * 40)
         self.assertTrue(result["training_roster_complete"])
-        self.assertEqual(result["reward"], -result["elapsed_seconds"] / 3600)
+        self.assertAlmostEqual(result["reward"], 8 - 60 / 7200, places=12)
         reviewed = [e for e in events if e["event"] == "seat_action" and e["action"] == "replay"]
         self.assertTrue(reviewed)
         self.assertTrue(all("action_error" not in e and e["end_node"] > e["first_node"] for e in reviewed))
 
-    @unittest.skipUnless(importlib.util.find_spec("prime_rl") and importlib.util.find_spec("torch"),
+    async def test_invalid_races_discard_provisional_encounter_rewards(self):
+        for ending, reason in (("operator_stop", "operator_stop"), ("replay_failure", "infrastructure"),
+                               ("audit_failure", "infrastructure"), ("artifact_failure", "infrastructure")):
+            with self.subTest(ending=ending):
+                result, _, _, events, traces, rewards_before_replay = await self._run_shared_reward_race(ending)
+                encounters = self._assert_encounter_rewards(events, rewards_before_replay)
+                self.assertTrue(any(event["killed"] for event in encounters))
+                self.assertGreater(encounters[-1]["cumulative_reward"], 0)
+                self.assertEqual((result["status"], result["reason"], result["reward"]), ("censored", reason, None))
+                self.assertEqual([(trace.is_dropped, trace.rewards) for trace in traces], [(True, {})] * 40)
+
+    async def test_time_cap_keeps_diagnostics_and_discards_provisional_training_rewards(self):
+        result, report, _, events, traces, rewards_before_replay = await self._run_shared_reward_race("time_cap")
+        self._assert_encounter_rewards(events, rewards_before_replay)
+        self.assertEqual((result["status"], result["reason"], result["elapsed_seconds"], result["reward"]),
+                         ("censored", "time_cap", 3, None))
+        self.assertEqual((result["controls"]["time_cap_seconds"], result["controls"]["arm"]), (3, "private"))
+        self.assertTrue(any(event.get("action_error") == "unknown completed replay" for event in events))
+        self.assertEqual(report["review_input_wall_seconds"]["other_replay"], 0)
+        self.assertEqual(report["furthest_boss_count"], 1)
+        self.assertEqual([(trace.is_dropped, trace.rewards) for trace in traces], [(True, {})] * 40)
+
+    @unittest.skipUnless(importlib.util.find_spec("prime_rl") and importlib.util.find_spec("prime_rl.orchestrator")
+                         and importlib.util.find_spec("msgspec"),
                          "install the pinned trainer extras")
     async def test_prime_grpo_keeps_on_time_review_tokens(self):
         import numpy as np
-        import tomllib
         import verifiers.v1 as vf
-        from verifiers.v1.trace import AgentInfo
+        from verifiers.v1.trace import AgentInfo, PolicySpan, TrainRunInfo, TrainWorkInfo
         from verifiers.v1.types import AssistantMessage
-        from prime_rl.configs.rl import RLConfig
         from prime_rl.orchestrator.algo import build_algorithm
         from prime_rl.orchestrator.trajectories import trace_to_samples
+        from training.launch import recipe_config
+        from uldir.race import RACE_REWARD
         from uldir_raid.env import mask_unapplied
 
-        recipe = Path(__file__).resolve().parents[1] / "training" / "race.toml"
-        config = RLConfig.model_validate(tomllib.loads(recipe.read_text()))
-        serve = config.orchestrator.train.source[0].serve
-        self.assertEqual((serve.pool.type, serve.pool.num_workers, serve.max_concurrent), ("static", 1, 1))
-        self.assertEqual(config.orchestrator.concurrency.max_inflight, 2)
+        config = recipe_config("test", dry_run=True)
         algo = build_algorithm(config.orchestrator.train.algo, clients=None)
+        run = TrainRunInfo(id="fixture", work=TrainWorkInfo(step=1, policy=PolicySpan(start=0, end=0)))
         episodes = []
-        for i, reward in enumerate((-1., -3.)):
+        for i, reward in enumerate((8.0, 7.875)):
+            race_id = f"race-{i}"
             traces = []
             for seat in range(40):
                 nodes = [vf.MessageNode.model_construct(
@@ -338,14 +436,17 @@ class RaidPolicyTests(unittest.IsolatedAsyncioTestCase):
                     logprobs=np.array([-1.], dtype=np.float32)) for j in range(3)]
                 trace = vf.Trace.model_construct(id=f"{i}/{seat}", nodes=nodes, ok=True, is_completed=True,
                                                  agent=AgentInfo.model_construct(name="raider", trainable=True))
-                trace.record_reward("time_to_first_clear_hours", reward)
+                trace.info["uldir_race"] = {"race_id": race_id, "guild": f"guild-{seat // 20}", "seat": seat % 20,
+                                            "status": "cleared", "checkpoint_step": 0,
+                                            "adapter_version": "sha256:" + "b" * 64}
+                trace.record_reward(RACE_REWARD, reward)
                 mask_unapplied(trace, {0})
                 traces.append(trace)
-            episodes.append(vf.Episode.model_construct(id=f"race-{i}", ok=True, traces=traces))
+            episodes.append(vf.Episode.model_construct(id=race_id, ok=True, traces=traces, run=run))
         await algo.score_group(episodes)
         for i, episode in enumerate(episodes):
             for trace in episode.traces:
-                self.assertEqual(trace.nodes[0].advantages.tolist(), [1. if i == 0 else -1.])
+                self.assertEqual(trace.nodes[0].advantages.tolist(), [0.0625 if i == 0 else -0.0625])
                 sample, = trace_to_samples(trace)
                 self.assertEqual(list(sample.mask), [False, True, False, False])
                 self.assertEqual(list(sample.logprobs), [0., -1., 0., 0.])

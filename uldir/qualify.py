@@ -3,11 +3,9 @@
 from hashlib import sha256
 import json
 import math
-import os
-import re
-from urllib.request import Request, urlopen
 
-from .policy import CONTEXT_TOKENS, MODEL, PRECISION, REVISION
+from . import inference
+from .policy import ADAPTER_VERSION, CONTEXT_TOKENS, MODEL, PRECISION, REVISION, adapter_alias
 
 
 def paired_reports(directories):
@@ -29,8 +27,8 @@ def paired_reports(directories):
             raise ValueError("races need verified flagship identities")
     version = tuned.get("adapter_version")
     if (base.get("served_model") != MODEL or base.get("adapter_version") != "base"
-            or not isinstance(version, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", version)
-            or tuned.get("served_model") != "uldir-" + version[7:]):
+            or not isinstance(version, str) or not ADAPTER_VERSION.fullmatch(version)
+            or tuned.get("served_model") != adapter_alias(version)):
         raise ValueError("expected the frozen base and a content-addressed frozen adapter")
     reports = [race_report(d) for d in directories]
     return {"controls": before["controls"], "opening_snapshot": before["opening_snapshot"],
@@ -41,13 +39,7 @@ def _score(url, model, prefix, action):
     ids = prefix + action
     payload = dict(model=model, prompt=ids, max_tokens=1, temperature=0, prompt_logprobs=1,
                    return_token_ids=True, add_special_tokens=False, stream=False)
-    key = os.environ.get("ULDIR_INFERENCE_API_KEY")
-    headers = {"Content-Type": "application/json"}
-    if key:
-        headers["Authorization"] = "Bearer " + key
-    req = Request(url.rstrip("/") + "/completions", data=json.dumps(payload).encode(), headers=headers)
-    with urlopen(req, timeout=300) as response:
-        body = json.load(response)
+    body = inference.request_json(url.rstrip("/") + "/completions", payload, timeout=300)
     choice, = body["choices"]
     if body["model"] != model or choice.get("prompt_token_ids") != ids:
         raise ValueError("vLLM did not score the requested model and exact saved token sequence")
@@ -66,9 +58,11 @@ def _score(url, model, prefix, action):
 def _effect(base, trained):
     # Compare each token against its own repeatability on the same engine.
     best_margin, max_noise = -math.inf, 0.0
-    for a, b, c, d in zip(*base, *trained, strict=True):
-        noise = max(abs(a-b), abs(c-d))
-        gap = max(min(a, b) - max(c, d), min(c, d) - max(a, b))
+    for base_first, base_repeat, adapter_first, adapter_repeat in zip(*base, *trained, strict=True):
+        noise = max(abs(base_first - base_repeat), abs(adapter_first - adapter_repeat))
+        base_above_adapter = min(base_first, base_repeat) - max(adapter_first, adapter_repeat)
+        adapter_above_base = min(adapter_first, adapter_repeat) - max(base_first, base_repeat)
+        gap = max(base_above_adapter, adapter_above_base)
         best_margin = max(best_margin, gap - noise)
         max_noise = max(max_noise, noise)
     if best_margin <= 1e-5:
@@ -117,36 +111,47 @@ def _broadcast(run, step):
 
 def qualify(run, step, training_race):
     """Run on the trainer filesystem with the saved broadcast mounted by frozen vLLM."""
-    from .inference import check_inference, inference_url
     digest = _broadcast(run, step)
     receipt = json.loads((training_race / "result.json").read_text(encoding="utf-8"))
     policy = receipt.get("policy") or {}
-    if (policy.get("mode") != "training" or policy.get("checkpoint_step") != step or policy.get("adapter_version") != digest
-            or policy.get("model") != MODEL or policy.get("revision") != REVISION
-            or policy.get("precision") != PRECISION):
+    expected_policy = {
+        "mode": "training", "checkpoint_step": step, "adapter_version": digest,
+        "model": MODEL, "revision": REVISION, "precision": PRECISION,
+    }
+    if any(policy.get(field) != value for field, value in expected_policy.items()):
         raise ValueError("training race lacks matching verified rollout weights for this checkpoint")
     if receipt.get("action_sample") != "raid-action.json":
         raise ValueError("training race did not record a replay-confirmed action")
     saved = (training_race / "raid-action.json").read_bytes()
     sample_hash = sha256(saved).hexdigest()
     sample = json.loads(saved)
-    if (receipt.get("action_sample_sha256") != sample_hash or sample["mode"] != "training"
-            or sample["trace"] != receipt["traces"][f"{sample['guild']}/{sample['seat']}"]
-            or not sample.get("replay_id") or not sample["cast"].get("spell_id")
-            or sample["action"].get("action") != "lua" or sample["checkpoint_step"] != step
-            or sample["race_id"] != receipt["race_id"] or sample["model"] != MODEL or sample["revision"] != REVISION
-            or sample["precision"] != PRECISION or sample["adapter_version"] != digest):
+    if not (
+        receipt.get("action_sample_sha256") == sample_hash
+        and sample["mode"] == "training"
+        and sample["trace"] == receipt["traces"][f"{sample['guild']}/{sample['seat']}"]
+        and sample.get("replay_id")
+        and sample["cast"].get("spell_id")
+        and sample["action"].get("action") == "lua"
+        and sample["checkpoint_step"] == step
+        and sample["race_id"] == receipt["race_id"]
+        and sample["model"] == MODEL
+        and sample["revision"] == REVISION
+        and sample["precision"] == PRECISION
+        and sample["adapter_version"] == digest
+    ):
         raise ValueError("recorded action and training race have different provenance")
     prefix, action = sample.get("prompt_token_ids"), sample.get("action_token_ids")
     if (not all(isinstance(seq, list) and seq and all(type(t) is int and t >= 0 for t in seq)
                 for seq in (prefix, action)) or len(prefix) + len(action) + 1 > CONTEXT_TOKENS):
         raise ValueError("expected complete native action and observation token IDs within the serving window")
-    url = inference_url()
-    alias = "uldir-" + digest.removeprefix("sha256:")
+    url = inference.inference_url()
+    alias = adapter_alias(digest)
+
     def identity(name, expected):
-        target = check_inference(url, served_model=name, exercise_tool=False)
+        target = inference.check_inference(url, served_model=name, exercise_tool=False)
         if target["served_model"] != name or target["adapter_version"] != expected:
             raise ValueError("frozen engine loaded a different adapter")
+
     identity(MODEL, "base")
     identity(alias, digest)
     # Alternate the order to expose ordinary repeat variation on the same serving fleet.

@@ -8,20 +8,28 @@ import shutil
 import tomllib
 from urllib.parse import urlparse
 
-from uldir.policy import CONTEXT_TOKENS, MODEL, PRECISION, REVISION
-from .cluster import WEIGHT_BYTES, cache_snapshot, converted_dir, shared_path, verify_conversion
+from uldir.policy import CONTEXT_TOKENS, MODEL, PRECISION, REVISION, WEIGHT_BYTES
+from uldir.race import DEFAULT_TIME_CAP, SEATS, resolve_guild_count
+from .cluster import cache_snapshot, converted_dir, shared_path, verify_conversion
 
 
-def recipe_config(scale, *, dry_run=False, fixture=False):
+def recipe_config(scale, *, dry_run=False, fixture=False, guild_count=None, time_cap_seconds=DEFAULT_TIME_CAP,
+                  difficulty="mythic"):
     from prime_rl.configs.rl import RLConfig
 
     here = Path(__file__).resolve().parent
     recipe_file = "relay.toml" if fixture else "race.toml"
     with (here / recipe_file).open("rb") as source:
         recipe = tomllib.load(source)
-    source = recipe["orchestrator"]["train"]["source"][0]
+    orchestrator = recipe["orchestrator"]
+    train = orchestrator["train"]
+    source = train["source"][0]
     if not fixture:
-        source["env"]["scale"] = scale
+        count = resolve_guild_count(scale, guild_count)
+        source["env"].update(scale=scale, guild_count=count, time_cap_seconds=time_cap_seconds, difficulty=difficulty)
+        seats_per_race = count * SEATS
+        train["algo"]["seats_per_race"] = seats_per_race
+        orchestrator["batch_size"] = train["group_size"] * seats_per_race
         address = os.environ.get("ULDIR_RL_WORKER_ADDRESS") or ("tcp://game-host:7251" if dry_run else "")
         endpoint = urlparse(address)
         if endpoint.scheme != "tcp" or not endpoint.hostname or not endpoint.port or endpoint.hostname in {
@@ -75,11 +83,13 @@ def recipe_config(scale, *, dry_run=False, fixture=False):
     return config
 
 
-def launch(scale, dry_run=False, fixture=False):
+def launch(scale, dry_run=False, fixture=False, *, guild_count=None, time_cap_seconds=DEFAULT_TIME_CAP,
+           difficulty="mythic"):
     if not dry_run:
         # huggingface_hub reads HF_HUB_OFFLINE at import. Check this before any Prime imports.
         os.environ["HF_HUB_OFFLINE"] = "1"
-    config = recipe_config(scale, dry_run=dry_run, fixture=fixture)
+    config = recipe_config(scale, dry_run=dry_run, fixture=fixture, guild_count=guild_count,
+                           time_cap_seconds=time_cap_seconds, difficulty=difficulty)
     if not dry_run:
         from huggingface_hub import constants
         if not constants.HF_HUB_OFFLINE or Path(constants.HF_HUB_CACHE).resolve() != shared_path("HF_HUB_CACHE"):

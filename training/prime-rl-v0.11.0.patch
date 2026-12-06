@@ -1,6 +1,6 @@
 --- a/packages/prime-rl-configs/src/prime_rl/configs/algorithm.py
 +++ b/packages/prime-rl-configs/src/prime_rl/configs/algorithm.py
-@@ -176,6 +176,17 @@
+@@ -176,6 +176,22 @@
          and their rewards, so they run on any env and the base does nothing;
          override where the credit assignment encodes an env's episode structure.
          Called once per train env after algorithm inheritance resolves."""
@@ -15,14 +15,20 @@
 +            raise ValueError("frozen donor recipients are evaluation only")
 +        if getattr(env_config.taskset, "paired_eval", False):
 +            raise ValueError("training baselines require independent sampling seeds")
++
++
++class RaceGRPOAlgoConfig(BaseAlgoConfig):
++    type: Literal["uldir_race"] = "uldir_race"
++    seats_per_race: int = Field(ge=1)
  
  
  class GRPOAlgoConfig(BaseAlgoConfig):
-@@ -377,6 +388,7 @@
+@@ -377,6 +393,8 @@
  
  AlgoConfig: TypeAlias = Annotated[
      GRPOAlgoConfig
 +    | UldirAlgoConfig
++    | RaceGRPOAlgoConfig
      | EchoAlgoConfig
      | MaxRLAlgoConfig
      | RAEAlgoConfig
@@ -32,16 +38,17 @@
  
  from typing import TYPE_CHECKING
  
-+from training.prime_algorithm import UldirAlgorithm
++from training.prime_algorithm import RaceGRPOAlgorithm, UldirAlgorithm
 +
  from prime_rl.orchestrator.algo.base import Algorithm
  from prime_rl.orchestrator.algo.debug import DebugAlgorithm
  from prime_rl.orchestrator.algo.echo import EchoAlgorithm
-@@ -41,6 +43,7 @@
+@@ -41,6 +43,8 @@
  # Runtime dispatch is keyed on ``algo.type`` — it names the algorithm, and
  # each config class's defaults are its vetted parameterization.
  ALGORITHM_CLASSES: dict[str, type[Algorithm]] = {
 +    "uldir": UldirAlgorithm,
++    "uldir_race": RaceGRPOAlgorithm,
      "grpo": GRPOAlgorithm,
      "echo": EchoAlgorithm,
      "max_rl": MaxRLAlgorithm,

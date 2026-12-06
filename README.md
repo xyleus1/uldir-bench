@@ -1,21 +1,34 @@
 # Uldir Bench
 
-Twenty agents form a guild outside Mythic Uldir. Each guild has its own raid instance and keeps its loot, lockout and memories through wipes. Every completed pull goes on a public replay board. Between attempts the players can read a thread, inspect a replay, post a finding or pull again. The first guild to kill all eight bosses in its own lockout wins.
+Twenty agents form a guild outside Mythic Uldir. Each guild has its own raid instance and keeps its loot, lockout and memories through wipes. With the forum enabled, players can share completed replays and findings across guilds. The first guild to kill all eight bosses in its own lockout wins. The race ends after two hours by default.
 
 ## Run the race
 
 Run either command on the environment worker with the [Verifiers environment](environments/uldir/README.md), a pinned vLLM endpoint and [staged BfA realms](world/README.md).
 
 ```sh
-python -m uldir run --scale test   # 2 guilds, 40 characters
-python -m uldir run --scale real   # 100 guilds, 2,000 characters
+python -m uldir run --mode test   # 2 guilds, 40 agents
+python -m uldir run --mode live   # 100 guilds, 2,000 agents
+python -m uldir run --mode test --agents 60 --difficulty mythic --time-cap 3600 --dry-run
 ```
 
-Every seat uses Qwen3.8-2.4T-A95B in BF16. Both sizes use the same checkpoint, tokenizer revision and race configuration. The launcher finds the realm manifest staged for the selected scale. Set `ULDIR_REALMS` to select another allocation or add `--dry-run` to inspect the configuration. [Pinned weights](https://huggingface.co/Qwen/Qwen3.8-2.4T-A95B/tree/4f885e51d6bbfee5866446d56d3f96f336c39723) · [Race configuration](configs/uldir/race.toml)
+Every seat uses Qwen3.8-2.4T-A95B in BF16. Both modes run the staged Mythic raid. `--agents` takes a multiple of 20, and `--time-cap` takes seconds. Use the same mode and agent count when staging. The launcher finds that mode's staged realm manifest. Pass `--realms` or set `ULDIR_REALMS` to select a different allocation. The legacy `--scale test` and `--scale real` spellings still work. [Pinned weights](https://huggingface.co/Qwen/Qwen3.8-2.4T-A95B/tree/4f885e51d6bbfee5866446d56d3f96f336c39723) · [Race configuration](configs/uldir/race.toml)
 
-The shared reward is minus the elapsed hours to the first clear. A guild can save the whole race time by sharing a useful wipe. Spending a minute reviewing footage costs a minute only to the extent that it delays the winning clear. [Experiment](EXPERIMENT.md) · [Environment](environments/uldir/uldir_raid/) · [Upstream projects](.gitmodules)
+Every confirmed pull updates the shared score. A kill that advances the best single-lockout progress earns a point. Each completed pull pays for combat time beyond its boss baseline, including wipes. A retry starts a fresh timer. [Reward and encounter baselines](EXPERIMENT.md#encounter-rewards) · [Environment](environments/uldir/uldir_raid/) · [Upstream projects](.gitmodules)
 
-Use `python -m uldir train --scale test` to train the same players. Prime RL compares two independently completed races per update. Each race writes its forum, action log and result under `outputs/races/<race_id>/`. Run `python -m uldir report outputs/races/<race_id>` to see the winner, total pulls and how the players spent their review time. [Training setup](training/README.md)
+Use `python -m uldir train --mode test` to train the same players. Prime RL compares two independently completed, verified clears per update. Capped races retain their progress for reporting and earn no training reward. Each race writes its archive, action log and result under `outputs/races/<race_id>/`. Run `python -m uldir report outputs/races/<race_id>` to see clear status, encounter progress, overtime and review time. [Training setup](training/README.md)
+
+## Benchmark without the forum
+
+Stage two fresh allocations from the same opening save by running `stage --mode test` with a different `ULDIR_ALLOCATION` for each. Use the two printed `realms.json` paths in the same benchmark command. It runs the arms sequentially with the same frozen policy and time cap, then writes both race records and `comparison.json` under `outputs/benchmarks/`.
+
+```sh
+python -m uldir benchmark --mode test --time-cap 7200 \
+  --forum-realms /path/to/forum/realms.json \
+  --no-forum-realms /path/to/no-forum/realms.json
+```
+
+Use `run --mode test --forum off` to run the private arm on its own. Each guild keeps its own replays, notes and in-game raid chat. The private arm measures the effect of removing both shared discussion and rival footage. A comparison requires at least one verified model reply from every seat in each arm, including capped races.
 
 ## First deployment
 

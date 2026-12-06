@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
+from .race import REWARD_VERSION
 from .scoreboard import BOSSES
 
 
@@ -31,6 +32,28 @@ class _Coverage:
         return sum(end - start for start, end in self.spans)
 
 
+def _confirmed_cast(directory, receipt, policy, published):
+    if not policy or receipt.get("action_sample") != "raid-action.json":
+        return None
+    path = directory / "raid-action.json"
+    if not path.is_file():
+        return None
+
+    raw_action = path.read_bytes()
+    action = json.loads(raw_action)
+    player = f"{action.get('guild')}/{action.get('seat')}"
+    pull, _ = published.get(action.get("replay_id"), ((None, None), False))
+    if sha256(raw_action).hexdigest() != receipt.get("action_sample_sha256"):
+        return None
+    if action.get("race_id") != receipt.get("race_id") or pull != (action.get("guild"), action.get("pull")):
+        return None
+    if action.get("trace") != receipt.get("traces", {}).get(player):
+        return None
+    if all(action.get(key) == value for key, value in policy.items()) and action.get("cast"):
+        return {"seat": player, "replay_id": action["replay_id"], "spell_id": action["cast"]["spell_id"]}
+    return None
+
+
 def race_report(directory):
     """Report one independent race; overlapping reviews consume swarm wall time once."""
     directory = Path(directory)
@@ -47,6 +70,13 @@ def race_report(directory):
 
     elapsed = receipt.get("elapsed_seconds")
     scale = receipt.get("scale")
+    controls = receipt.get("controls") or {}
+    reward_version = controls.get("reward_version")
+    arm = controls.get("arm")
+    difficulty = controls.get("difficulty")
+    time_cap = controls.get("time_cap_seconds")
+    observed_reward = None
+    milestones, encounters = [], {}
     observed_to, origin = 0.0, None
     active = {}
     review, decisions = _Coverage(), _Coverage()
@@ -79,12 +109,33 @@ def race_report(directory):
                 if kind == "race_started":
                     scale = event["scale"]
                     input_log = event.get("review_observation_version") == 1
+                    reward_version = event.get("reward_version", reward_version)
+                    arm = event.get("arm", arm)
+                    difficulty = event.get("difficulty", difficulty)
+                    time_cap = event.get("time_cap_seconds", time_cap)
+                elif kind == "race_timed_out" and elapsed is None:
+                    elapsed = at
                 elif kind == "pull_started":
                     confirmed_pulls += 1
-                elif kind == "pull_finished" and event["killed"]:
-                    completed[key[0], event["instance"]].add(event["boss"])
                 elif kind == "pull_finished":
-                    last_wipe[key[0]] = key[1]
+                    killed = event["killed"]
+                    if killed:
+                        completed[key[0], event["instance"]].add(event["boss"])
+                    else:
+                        last_wipe[key[0]] = key[1]
+                    observed_reward = event.get("cumulative_reward")
+                    if reward_version == REWARD_VERSION:
+                        row = encounters.setdefault(event["boss"], {
+                            "baseline_seconds": event["baseline_seconds"], "kill_duration_seconds": [],
+                            "completed_wipes": 0, "overtime_seconds": 0.0,
+                        })
+                        if killed:
+                            row["kill_duration_seconds"].append(event["duration_seconds"])
+                        else:
+                            row["completed_wipes"] += 1
+                        row["overtime_seconds"] += event["overtime_seconds"]
+                        if event["boss_points"]:
+                            milestones.append(at)
                 elif kind == "replay_published":
                     published[event["replay_id"]] = (key, last_wipe.get(key[0]) == key[1])
                 elif kind == "review_started":
@@ -134,35 +185,40 @@ def race_report(directory):
         review.add(start, horizon)
         guild_seconds += max(0, horizon - start)
     has_log = log.is_file()
+    encounter_log = has_log and reward_version == REWARD_VERSION
+    progress = None
+    if encounter_log:
+        checkpoints = {1800, 3600, 7200}
+        if time_cap is not None:
+            checkpoints.add(time_cap)
+        progress = {str(seconds): sum(at <= seconds for at in milestones)
+                    if seconds <= horizon or winner is not None else None for seconds in sorted(checkpoints)}
     policy = receipt.get("policy")
     evidence = receipt.get("policy_evidence") or {}
-    sample = None
-    if policy and receipt.get("action_sample") == "raid-action.json" and (directory / "raid-action.json").is_file():
-        raw_action = (directory / "raid-action.json").read_bytes()
-        action = json.loads(raw_action)
-        player = f"{action.get('guild')}/{action.get('seat')}"
-        key, _ = published.get(action.get("replay_id"), ((None, None), False))
-        if (sha256(raw_action).hexdigest() == receipt.get("action_sample_sha256")
-                and action.get("race_id") == receipt.get("race_id") and key == (action.get("guild"), action.get("pull"))
-                and action.get("trace") == receipt.get("traces", {}).get(player)
-                and all(action.get(k) == v for k, v in policy.items()) and action.get("cast")):
-            sample = {"seat": player, "replay_id": action["replay_id"], "spell_id": action["cast"]["spell_id"]}
+    sample = _confirmed_cast(directory, receipt, policy, published)
     seats = evidence.get("verified_seats", 0)
-    valid_run = status == "cleared" or (status == "censored" and receipt.get("reason") == "operator_stop")
+    valid_run = status == "cleared" or (status == "censored" and receipt.get("reason") in ("operator_stop", "time_cap"))
     pilot = {"seats": seats, "confirmed_cast": sample, "cross_guild_wipe_review": cross_guild_review,
              "passed": bool(valid_run and scale == "test" and policy and seats == evidence.get("expected_seats") == 40
                             and sample and cross_guild_review)}
     return {
         "race_id": receipt.get("race_id", directory.name), "scale": scale, "status": status,
+        "arm": arm, "difficulty": difficulty, "time_cap_seconds": time_cap,
         "policy": policy, "policy_evidence": receipt.get("policy_evidence"),
         "controls": receipt.get("controls"), "pilot": pilot,
         "models": receipt.get("models"), "requested_models": receipt.get("requested_models"),
-        "opening_snapshot": receipt.get("opening_snapshot"),
+        "opening_snapshot": receipt.get("opening_snapshot"), "references": receipt.get("references"),
         "usage": receipt.get("usage"),
         "realm_ticks": receipt.get("realm_ticks"),
         "host_samples": "host.jsonl" if (directory / "host.jsonl").is_file() else None,
         "reason": receipt.get("reason") if receipt else "no_terminal_receipt",
-        "verified_clear": winner is not None, "winner": winner, "reward": receipt.get("reward"),
+        "verified_clear": winner is not None, "winner": winner,
+        "reward": receipt.get("reward") if winner is not None else None,
+        "reward_version": reward_version, "observed_reward": observed_reward,
+        "milestone_seconds": milestones if encounter_log else None,
+        "encounters": encounters if encounter_log else None, "progress_at_seconds": progress,
+        "overtime_seconds": sum(row["overtime_seconds"] for row in encounters.values()) if encounter_log else None,
+        "clear_seconds": elapsed if winner is not None else None,
         "elapsed_seconds": elapsed, "observed_seconds": horizon if has_log else elapsed,
         "total_pulls": receipt.get("total_pulls", confirmed_pulls if has_log else None),
         "furthest_boss_count": receipt.get("furthest_boss_count",

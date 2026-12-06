@@ -14,7 +14,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 
-from uldir.race import GUILD_COUNTS
+from uldir.race import resolve_guild_count
 from world.preflight import DATABASES, problems
 
 REPO = Path(__file__).resolve().parents[1]
@@ -507,10 +507,12 @@ def _staging_lock(root):
         yield
 
 
-def stage(scale, *, dry_run=False, smoke_only=False, realms_only=False):
+def stage(scale, *, dry_run=False, smoke_only=False, realms_only=False, guild_count=None, difficulty="mythic"):
     """Prepare the shared native template and publish a manifest after real player handshakes."""
     import re
-    count = GUILD_COUNTS[scale]
+    if difficulty != "mythic":
+        raise ValueError("staging supports Mythic difficulty")
+    count = resolve_guild_count(scale, guild_count)
     root = Path(os.environ.get("ULDIR_PRIVATE", "~/.local/share/uldir/fixture")).expanduser().resolve()
     allocation = os.environ.get("ULDIR_ALLOCATION", "")
     if allocation and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", allocation)):
@@ -518,8 +520,9 @@ def stage(scale, *, dry_run=False, smoke_only=False, realms_only=False):
     out = root / "deployments" / scale
     if allocation:
         out = out / allocation
-    plan = {"scale": scale, "smoke_seats": 1, "guilds": 0 if smoke_only else count,
-            "race_seats": 0 if smoke_only else count*20, "build": BUILD, "smoke_manifest": str(out / "smoke.json")}
+    race_guilds = 0 if smoke_only else count
+    plan = {"scale": scale, "difficulty": difficulty, "smoke_seats": 1, "guilds": race_guilds,
+            "race_seats": race_guilds * len(SEATS), "build": BUILD, "smoke_manifest": str(out / "smoke.json")}
     if not smoke_only:
         from uldir.policy import MODEL, REVISION, PRECISION
         plan["policy"] = {"model": MODEL, "revision": REVISION, "precision": PRECISION}

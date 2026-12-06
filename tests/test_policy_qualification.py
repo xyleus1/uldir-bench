@@ -27,13 +27,19 @@ class PolicyQualificationTests(unittest.TestCase):
     def test_scores_exact_observed_action_ids(self):
         body = {"model": MODEL, "choices": [{"prompt_token_ids": [0, 50, 90], "prompt_logprobs":
                 [None, {"50": {"logprob": -3}}, {"2": {"logprob": -0.1}, "90": {"logprob": -4.2}}]}]}
+
         def send(req, timeout):
+            self.assertEqual(req.full_url, "http://local/v1/completions")
+            self.assertEqual(req.get_method(), "POST")
+            self.assertEqual(req.get_header("Authorization"), "Bearer test-token")
+            self.assertEqual(timeout, 300)
             data = json.loads(req.data)
             self.assertEqual(data["prompt"], [0, 50, 90])
             self.assertFalse(data["add_special_tokens"])
             self.assertTrue(data["return_token_ids"])
             return io.BytesIO(json.dumps(body).encode())
-        with patch("uldir.qualify.urlopen", send):
+        with (patch.dict("os.environ", {"ULDIR_INFERENCE_API_KEY": "test-token"}),
+              patch("uldir.inference.urlopen", send)):
             self.assertEqual(_score("http://local/v1", MODEL, [0, 50], [90]), [-4.2])
             body["choices"][0]["prompt_token_ids"] = [1, 50, 90]
             with self.assertRaisesRegex(ValueError, "exact saved"):
@@ -110,11 +116,12 @@ class PolicyQualificationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "opening_snapshot"):
                 paired_reports(dirs)
 
-    def test_pair_keeps_unfinished_races_and_matches_server_capacity(self):
+    def test_pair_keeps_unfinished_races_and_matches_controls(self):
         with tempfile.TemporaryDirectory() as directory:
             dirs = [Path(directory) / name for name in ("initial", "updated")]
             digest = "8" * 64
-            before = dict(scale="test", controls={"guild_count": 2, "serving_capacity": [{"max_num_seqs": 256}]},
+            before = dict(scale="test", controls={"guild_count": 2, "serving_capacity": [{"max_num_seqs": 256}],
+                                                  "reward_version": "boss-progress-overtime-v1"},
                           references={"manual": "abc"}, opening_snapshot="same", status="censored", race_id="one",
                           policy=dict(model=MODEL, served_model=MODEL, revision=REVISION, precision=PRECISION,
                                       adapter_version="base", mode="frozen"))
@@ -126,7 +133,9 @@ class PolicyQualificationTests(unittest.TestCase):
             result = paired_reports(dirs)
             self.assertEqual(result["base"]["status"], "censored")
             self.assertIsNone(result["adapter"]["reward"])
-            after["controls"] = {"guild_count": 2, "serving_capacity": [{"max_num_seqs": 128}]}
-            (dirs[1] / "result.json").write_text(json.dumps(after))
-            with self.assertRaisesRegex(ValueError, "controls"):
-                paired_reports(dirs)
+            for key, value in (("serving_capacity", [{"max_num_seqs": 128}]), ("reward_version", "elapsed-hours")):
+                with self.subTest(key=key):
+                    after["controls"] = {**before["controls"], key: value}
+                    (dirs[1] / "result.json").write_text(json.dumps(after))
+                    with self.assertRaisesRegex(ValueError, "controls"):
+                        paired_reports(dirs)

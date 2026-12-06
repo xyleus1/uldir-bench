@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -103,7 +104,7 @@ class RaceArchiveTests(unittest.TestCase):
             content = donor.read_bytes()
             for sentinel in (b"private-sentinel", b"unfinished-sentinel", b"future-sentinel", secret):
                 self.assertNotIn(sentinel, content)
-            with sqlite3.connect(donor) as db:
+            with closing(sqlite3.connect(donor)) as db:
                 self.assertEqual({r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")},
                                  {"snapshot", "public_messages"})
             siblings = []

@@ -8,9 +8,8 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from uldir.policy import MODEL, REVISION
+from uldir.policy import MODEL, REVISION, WEIGHT_BYTES
 
-WEIGHT_BYTES = 4_892_365_451_008
 # SHA-256 over sorted (path, byte length, HF blob ID) for the pinned Hub commit.
 HUB_TREE = "6c4935728e948ad02723c242aa36dc563ccd13c1f8d2acef36eca8acce8436ac"
 AUXILIARY = ("chat_template.jinja", "config.json", "generation_config.json", "merges.txt",

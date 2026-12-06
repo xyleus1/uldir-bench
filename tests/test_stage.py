@@ -20,7 +20,7 @@ class StageTests(unittest.TestCase):
             run.touch()
             (private / "manuals").mkdir()
             actual = {}
-            def evaluate(scale, dry_run):
+            def evaluate(scale, dry_run, **settings):
                 actual.update(scale=scale, realms=os.environ["ULDIR_REALMS"], manuals=os.environ["ULDIR_MANUALS"])
             with (patch.dict(os.environ, {"ULDIR_PRIVATE": tmp, "ULDIR_ALLOCATION": "round-2"}, clear=True),
                   patch("sys.argv", ["uldir", "run", "--scale", "test"]), patch("uldir.launch.evaluate", evaluate),
@@ -37,6 +37,10 @@ class StageTests(unittest.TestCase):
                 smoke = stage.stage(scale, dry_run=True, smoke_only=True)
                 self.assertNotIn("race_manifest", smoke)
                 self.assertEqual(smoke["race_seats"], 0)
+
+    def test_stage_preview_accepts_a_whole_guild_override(self):
+        result = stage.stage("test", dry_run=True, guild_count=3, difficulty="mythic")
+        self.assertEqual((result["guilds"], result["race_seats"], result["difficulty"]), (3, 60, "mythic"))
 
     def test_old_or_inactive_client_rejected_before_import(self):
         with TemporaryDirectory() as tmp:

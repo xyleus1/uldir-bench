@@ -15,11 +15,12 @@ def majority_error_bound(n: int, accuracy_floor: float) -> float:
 def thread_evidence(view, thread):
     """Count cited pulls in the visible part of one thread. Reposts share their source."""
     posts = [post for post in view["forum"] if post["id"] == thread or post.get("thread_id") == thread]
-    refs = {ref for post in posts for ref in post["evidence"]}
+    cited_replays = {ref for post in posts for ref in post["evidence"]}
     return {"visible_posts": len(posts), "posting_guilds": len({p["guild"] for p in posts}),
-            "distinct_cited_pulls": len(refs),
+            "distinct_cited_pulls": len(cited_replays),
             "prospective_test_pulls_visible": sum(
-                r["replay_id"] in refs and r.get("test_id") is not None for r in view["replays"])}
+                replay["replay_id"] in cited_replays and replay.get("test_id") is not None
+                for replay in view["replays"])}
 
 
 def observations(records, generation):
@@ -28,10 +29,11 @@ def observations(records, generation):
         if "traces" in record:
             if not record.get("ok", True) or not record["traces"]:
                 raise ValueError("incomplete native episode in evaluation input")
-            receipt = record["traces"][0]["info"]["uldir"]["receipt"]
+            traces = record["traces"]
+            receipt = traces[0]["info"]["uldir"]["receipt"]
             rows = receipt["rows"]
-            calls = [call for t in record["traces"] if t["info"]["uldir"].get("generation") == generation
-                     for call in t.get("calls", [])]
+            generation_traces = (trace for trace in traces if trace["info"]["uldir"].get("generation") == generation)
+            calls = [call for trace in generation_traces for call in trace.get("calls", [])]
             # Verifiers separates cache hits from prompt_tokens. Each provider call counts once.
             tokens = None
             if calls and all(call.get("usage") for call in calls):
@@ -57,7 +59,8 @@ def compare(rows, baseline="replay", treatment="forum") -> dict:
               for arm in (baseline, treatment)}
     scenario = None
     for row in rows:
-        if row["arm"] not in (baseline, treatment):
+        arm = row["arm"]
+        if arm not in (baseline, treatment):
             continue
         # Require the caller to select one task, checkpoint, generation and budget.
         design = tuple(row[field] for field in ("scenario", "model", "generation", "pull_budget")) + (
@@ -67,15 +70,15 @@ def compare(rows, baseline="replay", treatment="forum") -> dict:
         elif design != scenario:
             raise ValueError("mixed scenarios, models, generations, rosters, rewards or budgets")
         key = (row["lineage"], row["replicate"])
-        if row["arm"] in pairs[key]:
-            raise ValueError(f"duplicate observation for {key} and {row['arm']}")
+        if arm in pairs[key]:
+            raise ValueError(f"duplicate observation for {key} and {arm}")
         cap, first = row["pull_budget"], row["first_clear_pull"]
         if type(cap) is not int or cap < 1:
             raise ValueError("pull_budget must be a positive integer")
         if first is not None and (type(first) is not int or not 1 <= first <= cap):
             raise ValueError("first_clear_pull must be within budget or null")
-        pairs[key][row["arm"]] = (int(first is not None), cap + 1 if first is None else first)
-        counts = totals[row["arm"]]
+        pairs[key][arm] = (int(first is not None), cap + 1 if first is None else first)
+        counts = totals[arm]
         counts["races"] += 1
         counts["clears"] += first is not None
         if row.get("provider_tokens") is not None:
@@ -95,11 +98,11 @@ def compare(rows, baseline="replay", treatment="forum") -> dict:
     for (lineage, replicate), arms in pairs.items():
         if set(arms) != {treatment, baseline}:
             raise ValueError(f"incomplete pair for {lineage}, {replicate}")
-        c0, p0 = arms[baseline]
-        c1, p1 = arms[treatment]
-        by_donor[lineage].append((c1 - c0, p0 - p1))
-    clear = mean(mean(v[0] for v in descendants) for descendants in by_donor.values())
-    pulls = mean(mean(v[1] for v in descendants) for descendants in by_donor.values())
+        baseline_clear, baseline_pulls = arms[baseline]
+        treatment_clear, treatment_pulls = arms[treatment]
+        by_donor[lineage].append((treatment_clear - baseline_clear, baseline_pulls - treatment_pulls))
+    clear_difference = mean(mean(clear for clear, _ in descendants) for descendants in by_donor.values())
+    pulls_saved = mean(mean(pulls for _, pulls in descendants) for descendants in by_donor.values())
     # Each independent donor's mean paired clear difference is in [-1, 1].
     radius = 2 * sqrt(log(2 / 0.05) / (2 * len(by_donor)))
     for counts in totals.values():
@@ -107,6 +110,6 @@ def compare(rows, baseline="replay", treatment="forum") -> dict:
             counts["provider_tokens"] = None
     return {"baseline": baseline, "treatment": treatment, "observed_totals": totals,
             "independent_histories": len(by_donor),
-            "paired_recipients": len(pairs), "clear_rate_difference": clear,
-            "pulls_saved": pulls, "fixed_sample_95pct_clear_difference":
-                [max(-1, clear - radius), min(1, clear + radius)]}
+            "paired_recipients": len(pairs), "clear_rate_difference": clear_difference,
+            "pulls_saved": pulls_saved, "fixed_sample_95pct_clear_difference":
+                [max(-1, clear_difference - radius), min(1, clear_difference + radius)]}

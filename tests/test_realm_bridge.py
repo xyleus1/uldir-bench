@@ -71,9 +71,10 @@ class RealmBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.manifest = self.root / "realms.json"
         self.manifest.write_text(json.dumps({"build": BUILD, "opening_snapshot": self.snapshot, "guilds": guilds}))
 
-    def boundary(self, state, millis):
+    def boundary(self, state, millis, *, tick=None):
         return "ULDIR_EVENT " + json.dumps({"v": 1, "map": 1861, "difficulty": 16, "instance": 1,
-                                            "boss": "taloc", "tick_ms": millis, "unix_ms": millis, "state": state})
+                                            "boss": "taloc", "tick_ms": millis if tick is None else tick,
+                                            "unix_ms": millis, "state": state})
 
     async def test_collects_only_player_gameplay_between_native_boundaries(self):
         names = opening_roster()
@@ -127,8 +128,8 @@ class RealmBridgeTests(unittest.IsolatedAsyncioTestCase):
             self.logs[0].write_text(self.boundary("in_progress", 20) + "\n" + self.boundary("done", 30) + "\n")
             first.last_terminal_unix_ms = 30
             result = {"status": "cleared", "winner": "guild-0", "guilds": {
-                "guild-0": {"pulls_started": 1, "pulls_completed": 1, "lockouts": {"1": ["taloc"]}},
-                "guild-1": {"pulls_started": 0, "pulls_completed": 0, "lockouts": {}}}}
+                "guild-0": {"pulls_started": 1, "pulls_completed": 1, "lockouts": {"1": ["taloc"]}, "overtime_ms": 0},
+                "guild-1": {"pulls_started": 0, "pulls_completed": 0, "lockouts": {}, "overtime_ms": 0}}}
             self.logs[1].write_text(self.boundary("in_progress", 40) + "\n")
             await audit_cutoff(guilds, result)
             self.logs[1].write_text(self.boundary("in_progress", 25) + "\n")
@@ -136,6 +137,25 @@ class RealmBridgeTests(unittest.IsolatedAsyncioTestCase):
                 await audit_cutoff(guilds, result)
             with self.assertRaisesRegex(RuntimeError, "before the guild authorized"):
                 await rival.wait_pull(lambda _: None)
+
+    async def test_cutoff_audits_overtime_even_when_pull_counts_and_kills_agree(self):
+        with lease_realms(self.manifest, 2) as guilds:
+            await asyncio.gather(*(b.prepare() for b in guilds.values()))
+            guilds["guild-0"].last_terminal_unix_ms = 420_000
+            start = self.boundary("in_progress", 1_000) + "\n"
+            finish = self.boundary("done", 420_000) + "\n"
+            self.logs[0].write_text(start + finish + finish)
+            self.logs[1].write_text(start + self.boundary("fail", 421_000) + "\n")
+            result = {"status": "cleared", "winner": "guild-0", "guilds": {
+                "guild-0": {"pulls_started": 1, "pulls_completed": 1, "lockouts": {"1": ["taloc"]},
+                            "overtime_ms": 4_000},
+                "guild-1": {"pulls_started": 1, "pulls_completed": 0, "lockouts": {}, "overtime_ms": 0}}}
+
+            await audit_cutoff(guilds, result)
+
+            self.logs[0].write_text(start + self.boundary("done", 419_999, tick=420_000) + "\n")
+            with self.assertRaisesRegex(RuntimeError, "native journal and credited"):
+                await audit_cutoff(guilds, result)
 
     async def test_wrong_build_and_old_encounter_rejected_before_play(self):
         self.build = 12340

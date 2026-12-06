@@ -32,8 +32,9 @@ def leave_one_out(returns):
     if any(len(pair) != 2 or not all(isfinite(x) for x in pair) for pair in pairs):
         raise ValueError("each chain needs two finite returns")
     totals = tuple(map(fsum, zip(*pairs, strict=True)))
+    other_chains = len(pairs) - 1
     return [
-        tuple(v - (total - v) / (len(pairs) - 1) for v, total in zip(pair, totals, strict=True))
+        tuple(value - (total - value) / other_chains for value, total in zip(pair, totals, strict=True))
         for pair in pairs
     ]
 

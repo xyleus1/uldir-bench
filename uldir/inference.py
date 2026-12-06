@@ -6,19 +6,18 @@ import ipaddress
 import json
 import os
 from pathlib import Path, PurePosixPath
-import re
 import subprocess
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from .policy import CONTEXT_TOKENS, MODEL, PRECISION, REVISION
+from .policy import (
+    ADAPTER_ALIAS, ADAPTER_VERSION, CONTEXT_TOKENS, MODEL, PRECISION, REVISION, WEIGHT_BYTES, adapter_alias,
+)
 
 BASE = "http://127.0.0.1:8000/v1"
 COMPOSE = Path(__file__).resolve().parents[1] / "world/inference.compose.yml"
-# Exact BF16 weight index size from the pinned checkpoint, before KV and workspaces.
-WEIGHT_BYTES = 4_892_365_451_008
 UPSTREAM_IMAGE = "vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
 
 
@@ -51,7 +50,7 @@ def inference_url():
     return BASE
 
 
-def _read_json(url, payload=None, timeout=15):
+def request_json(url, payload=None, timeout=15):
     headers = {"Content-Type": "application/json"}
     if token := os.environ.get("ULDIR_INFERENCE_API_KEY"):
         headers["Authorization"] = "Bearer " + token
@@ -60,14 +59,46 @@ def _read_json(url, payload=None, timeout=15):
         return json.load(response)
 
 
+def _check_tool_call(base, served):
+    ready_tool = {
+        "name": "ready",
+        "description": "Signal readiness.",
+        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+    }
+    payload = {
+        "model": served,
+        "messages": [{"role": "user", "content": "Call the ready tool."}],
+        "tools": [{"type": "function", "function": ready_tool}],
+        "tool_choice": "auto",
+        "max_tokens": 512,
+        "temperature": 0,
+        "chat_template_kwargs": {"reasoning_effort": "low"},
+    }
+    response = request_json(base + "/chat/completions", payload, timeout=180)
+    try:
+        choice, = response["choices"]
+        call, = choice["message"]["tool_calls"]
+        ready = (
+            response["model"] == served
+            and choice["finish_reason"] == "tool_calls"
+            and call["type"] == "function"
+            and call["function"]["name"] == "ready"
+            and json.loads(call["function"]["arguments"]) == {}
+        )
+    except (KeyError, TypeError, ValueError):
+        ready = False
+    if not ready:
+        raise RuntimeError("endpoint failed the tool-call test on the selected policy")
+
+
 def check_inference(base_url=None, *, served_model=None, exercise_tool=True, training=False):
     """Inspect the running engine and verify the same OpenAI route used in rollouts."""
     base = (base_url or inference_url()).rstrip("/")
     if urlsplit(base).scheme not in ("http", "https") or not base.endswith("/v1"):
         raise ValueError("inference URL must be an OpenAI API base ending in /v1")
     served = served_model or os.environ.get("ULDIR_SERVED_MODEL") or MODEL
-    identity = _read_json(base[:-3] + "/uldir/policy?" + urlencode({"model": served}))
-    cards = {m["id"]: m for m in _read_json(base + "/models")["data"]}
+    identity = request_json(base[:-3] + "/uldir/policy?" + urlencode({"model": served}))
+    cards = {m["id"]: m for m in request_json(base + "/models")["data"]}
     expected = {"model": MODEL, "revision": REVISION, "precision": PRECISION, "tokenizer": MODEL,
                 "tokenizer_revision": REVISION, "served_model": served, "quantization": None}
     for key, value in expected.items():
@@ -87,13 +118,13 @@ def check_inference(base_url=None, *, served_model=None, exercise_tool=True, tra
         raise RuntimeError("loaded model card or context window mismatch")
     adapter = identity.get("adapter_version")
     if training or served != MODEL:
-        if not isinstance(adapter, str) or not re.fullmatch("sha256:[0-9a-f]{64}", adapter):
+        if not isinstance(adapter, str) or not ADAPTER_VERSION.fullmatch(adapter):
             raise RuntimeError("unable to identify loaded adapter")
         if training:
             if (served != MODEL or type(identity.get("checkpoint_step")) is not int
                     or identity["checkpoint_step"] < 0):
                 raise RuntimeError("training requires a registered Prime adapter with a checkpoint step")
-        elif served != "uldir-" + adapter[7:]:
+        elif served != adapter_alias(adapter):
             raise RuntimeError("frozen adapter alias disagrees with checkpoint contents")
         card = cards.get(served, {})
         if (not identity.get("adapter_root") or card.get("root") != identity["adapter_root"]
@@ -102,23 +133,7 @@ def check_inference(base_url=None, *, served_model=None, exercise_tool=True, tra
     elif adapter != "base" or identity.get("adapter_root") is not None:
         raise RuntimeError("base model has an unexpected adapter")
     if exercise_tool:
-        schema = {"name": "ready", "description": "Signal readiness.",
-                  "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}
-        payload = {"model": served, "messages": [{"role": "user", "content": "Call the ready tool."}],
-                   "tools": [{"type": "function", "function": schema}],
-                   "tool_choice": "auto", "max_tokens": 512, "temperature": 0,
-                   "chat_template_kwargs": {"reasoning_effort": "low"}}
-        result = _read_json(base + "/chat/completions", payload, timeout=180)
-        try:
-            choice, = result["choices"]
-            call, = choice["message"]["tool_calls"]
-            ok = (result["model"] == served and choice["finish_reason"] == "tool_calls"
-                  and call["type"] == "function" and call["function"]["name"] == "ready"
-                  and json.loads(call["function"]["arguments"]) == {})
-        except (KeyError, TypeError, ValueError):
-            ok = False
-        if not ok:
-            raise RuntimeError("endpoint failed the tool-call test on the selected policy")
+        _check_tool_call(base, served)
     return {"base_url": base, **{k: identity[k] for k in
             ("model", "served_model", "revision", "precision", "tokenizer_revision", "context_tokens",
              "adapter_version", "checkpoint_step", "capacity")}}
@@ -164,7 +179,7 @@ def _rank_config(inventory, rank, tensor, served):
         env.update(NCCL_SOCKET_IFNAME=interface, GLOO_SOCKET_IFNAME=interface)
     service = {"command": command, "environment": env}
     if served != MODEL:
-        if not re.fullmatch("uldir-[0-9a-f]{64}", served) or not inventory.get("adapter_path"):
+        if not ADAPTER_ALIAS.fullmatch(served) or not inventory.get("adapter_path"):
             raise ValueError("a frozen adapter needs a content-addressed alias and adapter_path")
         service["volumes"] = [{"type": "bind", "source": inventory["adapter_path"],
                                "target": "/uldir-adapter", "read_only": True,
@@ -214,37 +229,39 @@ def ensure_inference(private_root):
         tensor = _tensor_size(list(pool.map(_gpus, nodes)))
         configs = [_rank_config(inventory, rank, tensor, served) for rank in range(len(nodes))]
 
-        def ids(rank):
+        def container_ids(rank):
             result = _compose(nodes[rank], project, configs[rank], ["ps", "--all", "--quiet", "qwen"],
                               capture_output=True)
             return result.stdout.split()
 
-        had_container = list(pool.map(ids, range(len(nodes))))
+        existing_containers = list(pool.map(container_ids, range(len(nodes))))
 
-        def start(rank):
+        def start_rank(rank):
             _compose(nodes[rank], project, configs[rank], ["up", "-d", "--build", "qwen"])
 
         futures = []
         try:
             for rank in range(len(nodes)):
-                futures.append(pool.submit(start, rank))
+                futures.append(pool.submit(start_rank, rank))
             for future in futures:
                 future.result()
             _wait_for_health(base, nodes, project, configs)
             receipt = check_inference(base, served_model=served)
             capacity = receipt["capacity"]
-            if (capacity["tensor_parallel_size"], capacity["pipeline_parallel_size"],
-                capacity["data_parallel_size"]) != (tensor, len(nodes), 1):
+            parallelism = (
+                capacity["tensor_parallel_size"], capacity["pipeline_parallel_size"], capacity["data_parallel_size"],
+            )
+            if parallelism != (tensor, len(nodes), 1):
                 raise RuntimeError("live endpoint parallelism disagrees with staged GPU topology")
         except BaseException as error:
             # Other ranks can still be starting after the first rank fails.
             for future in futures:
                 future.cancel()
             wait(futures)
-            for rank, existing in enumerate(had_container):
+            for rank, existing in enumerate(existing_containers):
                 if not existing:
                     try:
-                        if created := ids(rank):
+                        if created := container_ids(rank):
                             _docker(nodes[rank], ["stop", *created], capture_output=True)
                     except (OSError, subprocess.CalledProcessError) as cleanup:
                         error.add_note(f"Check remaining rank {rank} of {project}: {cleanup}")

@@ -12,7 +12,6 @@ def score_realm(lines) -> dict:
     """Score a fresh realm log. Separate lockouts never contribute to one clear."""
     states = defaultdict(dict)
     pulls = 0
-    events = 0
     seen = set()
     for number, line in enumerate(lines, start=1):
         if not line.startswith(MARKER):
@@ -39,9 +38,8 @@ def score_realm(lines) -> dict:
             raise ValueError(f"completed lockout changed on line {number}")
         pulls += int(state == "in_progress" and old != "in_progress")
         states[instance][boss] = state
-        events += 1
     progress = {str(i): [boss for boss in BOSSES if values.get(boss) == "done"]
                 for i, values in states.items()}
-    best = max((len(kills) for kills in progress.values()), default=0)
-    return {"scenario": "mythic-uldir", "events": events, "pulls_started": pulls,
+    best = max(map(len, progress.values()), default=0)
+    return {"scenario": "mythic-uldir", "events": len(seen), "pulls_started": pulls,
             "lockouts": progress, "furthest_boss_count": best, "cleared": best == len(BOSSES)}

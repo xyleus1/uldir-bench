@@ -31,15 +31,15 @@ def read_frame(image, origin):
             return None
         expected = (byte(5), byte(6))
         body = bytes(byte(i) for i in range(7, size + 7))
-        a = b = 0
-        for v in body:
-            a = (a + v) % 255
-            b = (b + a) % 255
-        if (a, b) == expected:
-            return json.loads(body)
-    except (IndexError, ValueError, UnicodeError):
-        pass
-    return None
+        checksum = rolling_checksum = 0
+        for value in body:
+            checksum = (checksum + value) % 255
+            rolling_checksum = (rolling_checksum + checksum) % 255
+        if (checksum, rolling_checksum) != expected:
+            return None
+        return json.loads(body)
+    except (IndexError, ValueError):
+        return None
 
 
 class Display:

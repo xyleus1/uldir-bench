@@ -2,7 +2,7 @@
 
 from argparse import Namespace
 from contextlib import ExitStack, closing, redirect_stdout
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
@@ -84,11 +84,8 @@ class RaceArchive:
         return self._meta["first"] if self._meta["first"] is not None else 1
 
     def _donor_digest(self):
-        digest = sha256()
         with self._donor.open("rb") as source:
-            for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
+            return file_digest(source, "sha256").hexdigest()
 
     def export_public(self, generation, path):
         """Freeze just the public prefix into a new SQLite file. Never copy the operating board."""
@@ -341,7 +338,7 @@ class RaceArchive:
             "checkpoint": result.checkpoint, "cleared": result.cleared, "events": list(result.events)})
 
     def finish_raid_pull(self, generation, guild, pull, *, boss, instance, killed, checkpoint, events):
-        """Only completed server-observed pulls receive a publicly readable clip."""
+        """Store a completed server-observed pull under the archive's visibility rules."""
         clip = store_clip(self.path, events)
         return self._finish(generation, guild, pull, {
             **clip, "boss": boss, "instance": instance, "killed": killed,
@@ -405,13 +402,13 @@ class RaceArchive:
             yield from reversed(page["messages"])
             top = bottom
 
-    def _recent(self, channel, query, limit, before, cutoff, *, skip_owner=None):
+    def _recent(self, channel, query, limit, before, cutoff, *, only_owner=None, skip_owner=None):
         records = []
         for msg in self._messages(channel, query, before, cutoff, min(limit * 2, 32)):
             record = json.loads(msg["body"])
             owner = record.pop("_owner", None)
             record.pop("_pull", None)
-            if skip_owner is not None and owner == skip_owner:
+            if (only_owner is not None and owner != only_owner) or (skip_owner is not None and owner == skip_owner):
                 continue
             if record["kind"] == "replay":
                 record.setdefault("replay_id", f"{self._meta['history']}:{msg['seq']}")
@@ -462,7 +459,8 @@ class RaceArchive:
             private = []
             if feed in (None, "private"):
                 notes = self._recent(self._notes(owner), terms, limit, before, None)
-                own = self._recent(self._replays, f"{owner} {terms}".strip(), limit, before, cutoff.get("replays"))
+                own = self._recent(self._replays, f"{owner} {terms}".strip(), limit, before,
+                                   cutoff.get("replays"), only_owner=owner)
                 private = sorted(notes + own, key=lambda r: -r["id"])[:limit]
             replays = (self._recent(self._replays, terms, limit, before, cutoff.get("replays"), skip_owner=owner)
                        if self.arm != "private" and feed in (None, "replays") else [])

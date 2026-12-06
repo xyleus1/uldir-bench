@@ -7,7 +7,7 @@ from pathlib import Path
 import time
 
 from uldir.policy import MODEL
-from uldir.race import GUILD_COUNTS
+from uldir.race import GUILD_COUNTS, resolve_guild_count
 
 
 def worker_config(config_dir):
@@ -41,7 +41,7 @@ def main():
     if not all((manuals / name).is_file() for name in ("manual.txt", "journal.txt", "abilities.txt", "sdk.txt")):
         raise SystemExit("set ULDIR_MANUALS to the player references produced by stage on the game host")
     os.environ["ULDIR_MANUALS"] = str(manuals.resolve())
-    with lease_realms(Path(realms), GUILD_COUNTS[scale]):
+    with lease_realms(Path(realms), resolve_guild_count(scale, pool.env.guild_count)):
         pass
 
     allocation = directory / "uldir-backends"

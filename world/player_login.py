@@ -20,19 +20,22 @@ def locate(rows, text):
     target = normalized(text)
     lines = {}
     for row in rows:
-        if row["level"] == "5" and normalized(row["text"]):
-            key = tuple(row[k] for k in ("block_num", "par_num", "line_num"))
-            lines.setdefault(key, []).append(row)
+        if row["level"] != "5":
+            continue
+        word = normalized(row["text"])
+        if word:
+            key = (row["block_num"], row["par_num"], row["line_num"])
+            lines.setdefault(key, []).append((word, row))
     matches = []
-    for line in lines.values():
-        for start in range(len(line)):
+    for words in lines.values():
+        for start, (_, first) in enumerate(words):
             phrase = ""
-            for end in range(start, len(line)):
-                phrase += normalized(line[end]["text"])
+            for end in range(start, len(words)):
+                word, last = words[end]
+                phrase += word
                 if phrase == target:
-                    a, b = line[start], line[end]
-                    x = (int(a["left"]) + int(b["left"]) + int(b["width"])) // 2
-                    y = int(a["top"]) + int(a["height"]) // 2
+                    x = (int(first["left"]) + int(last["left"]) + int(last["width"])) // 2
+                    y = int(first["top"]) + int(first["height"]) // 2
                     matches.append((x, y))
                     break
                 if not target.startswith(phrase):

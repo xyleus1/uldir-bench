@@ -48,7 +48,6 @@ interval = 1
 keep_last = 2
 
 [orchestrator]
-batch_size = 2
 max_staleness = 0
 
 [orchestrator.concurrency]
@@ -61,9 +60,7 @@ name = "qwen3.8"
 group_size = 2
 
 [orchestrator.train.algo]
-type = "grpo"
-length_weighted_baseline = false
-loss_aggregation = "token"
+type = "uldir_race"
 
 [orchestrator.train.sampling]
 max_completion_tokens = 512

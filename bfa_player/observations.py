@@ -127,14 +127,19 @@ class Observations:
         if types:
             sql += " AND kind IN (" + ",".join("?" for _ in types) + ")"
             args.extend(types)
-        sql += " ORDER BY seq " + ("DESC" if last is not None else "ASC") + " LIMIT ?"
+        newest_first = last is not None
+        order = "DESC" if newest_first else "ASC"
+        args.append(last if newest_first else limit)
+        sql += f" ORDER BY seq {order} LIMIT ?"
         with self.changed:
             if self.error:
                 raise Unavailable(self.error)
-            rows = self.db.execute(sql, [*args, last if last is not None else limit]).fetchall()
+            rows = self.db.execute(sql, args).fetchall()
+        if newest_first:
+            rows.reverse()
         return [
-            dict(seq=s, t=t, type=k, data=json.loads(d))
-            for s, t, k, d in (reversed(rows) if last else rows)
+            dict(seq=seq, t=stamp, type=kind, data=json.loads(data))
+            for seq, stamp, kind, data in rows
         ]
 
     @contextmanager

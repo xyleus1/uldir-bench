@@ -27,6 +27,7 @@ class RaceTests(unittest.TestCase):
         self.assertEqual(score_realm("chat | " + line for line in together)["events"], 0)
         result = score_realm(together + together)
         self.assertTrue(result["cleared"])
+        self.assertEqual(result["events"], 16)
         self.assertEqual(result["pulls_started"], 8)
         with self.assertRaises(ValueError):
             score_realm(together[1:])

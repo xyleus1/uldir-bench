@@ -58,23 +58,35 @@ class CheckpointTests(unittest.TestCase):
 @unittest.skipUnless(importlib.util.find_spec("prime_rl") and importlib.util.find_spec("torch"),
                      "install the pinned trainer")
 class NativeQwenTests(unittest.TestCase):
-    def test_external_pool_uses_submitted_scale(self):
+    def test_external_pool_uses_submitted_race_settings(self):
         from prime_rl.entrypoints.rl import write_subconfigs
         from training.launch import recipe_config
         from training.worker import worker_config
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for scale in ("test", "real"):
-                cfg = recipe_config(scale, dry_run=True)
-                write_subconfigs(cfg, root)
-                orch, pool, actual = worker_config(root)
-                self.assertEqual((actual, pool.env.scale), (scale, scale))
-                self.assertEqual(pool.serve.address, cfg.orchestrator.train.source[0].serve.address)
-                self.assertEqual(pool.serve.max_concurrent, 1)
-                self.assertEqual(orch["model"]["name"], MODEL)
-                self.assertFalse((root / "envs/train/mythic-uldir.json").exists())
-                self.assertIn('"$INFER_URLS" "$ADMIN_URLS"', cfg.slurm.pre_run_command)
+            cases = [
+                ("test", {}, 2, 7200, 40),
+                ("real", {}, 100, 7200, 2000),
+                ("test", {"guild_count": 3, "time_cap_seconds": 1800}, 3, 1800, 60),
+            ]
+            for scale, options, guilds, cap, seats in cases:
+                with self.subTest(scale=scale, options=options):
+                    cfg = recipe_config(scale, dry_run=True, **options)
+                    write_subconfigs(cfg, root)
+                    orch, pool, actual = worker_config(root)
+                    self.assertEqual((actual, pool.env.scale), (scale, scale))
+                    self.assertEqual((pool.env.guild_count, pool.env.time_cap_seconds), (guilds, cap))
+                    self.assertEqual(pool.env.difficulty, "mythic")
+                    self.assertEqual(pool.serve.address, cfg.orchestrator.train.source[0].serve.address)
+                    self.assertEqual(pool.serve.max_concurrent, 1)
+                    source, = orch["train"]["source"]
+                    self.assertEqual(source["group_size"], 2)
+                    self.assertEqual(source["algo"], {"type": "uldir_race", "seats_per_race": seats})
+                    self.assertEqual(orch["batch_size"], 2 * seats)
+                    self.assertEqual(orch["model"]["name"], MODEL)
+                    self.assertFalse((root / "envs/train/mythic-uldir.json").exists())
+                    self.assertIn('"$INFER_URLS" "$ADMIN_URLS"', cfg.slurm.pre_run_command)
 
     def test_prime_adapts_attention_outputs_and_freezes_experts(self):
         import torch

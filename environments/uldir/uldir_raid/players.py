@@ -19,24 +19,36 @@ return spells.cast(id) casts on your current target. Inspect the confirmation or
 return chat.raid(message) addresses your guild in this raid. return me.recover() handles a death prompt."""
 
 
-PLAYER_INSTRUCTIONS = """You play one ordinary character in a twenty-player guild. Clear Mythic Uldir.
+_PLAYER_INSTRUCTIONS = """You play one ordinary character in a twenty-player guild. Clear Mythic Uldir.
 Each turn return one JSON object with an action and its arguments. Your game view is scoped to your
 own character. Coordinate with other players through ordinary in-game raid chat. You keep this
-session after a wipe. Every guild can read every completed pull and every public finding.
+session after a wipe. %s
 
 During play choose {"action":"lua","code":"..."} to use your character's Lua SDK, or
 {"action":"observe"} to request another player view. Use Lua for movement, casting and raid chat.
 At any time {"action":"read","document":"sdk","offset":0} opens one page of the supplied sdk,
 manual, journal or abilities text. Offset is a character offset.
 
-After a pull choose {"action":"search","feed":"private|replays|forum","query":"...", "before":123}
+After a pull choose {"action":"search","feed":"%s","query":"...", "before":123}
 to page back through the feed (before and query are optional), or
 {"action":"replay","replay_id":"...", "start_ms":0, "after":-1} to inspect an excerpt;
-use its next_after cursor for more. Use {"action":"evidence","thread_id":123} to count distinct
-replays in a forum thread. Use {"action":"post","text":"...", "evidence":["..."],"reply_to":123}
-to share a finding (evidence and reply_to are optional), or {"action":"note","text":"..."} for your
+use its next_after cursor for more.%s{"action":"note","text":"..."} for your
 guild alone. Choose {"action":"ready"} when finished reviewing. Seat 0 calls the next pull.
 Other guilds keep playing while you review. Learn from observations, not just agreement."""
+
+_REVIEW_FEEDS = {"private": ("private",), "replay": ("private", "replays"),
+                 "forum": ("private", "replays", "forum")}
+
+
+def player_instructions(arm):
+    visibility = {"private": "Review your guild's completed pulls and notes.",
+                  "replay": "Every guild can read every completed pull.",
+                  "forum": "Every guild can read every completed pull and every public finding."}
+    forum_actions = """ Use {"action":"evidence","thread_id":123} to count distinct
+replays in a forum thread. Use {"action":"post","text":"...", "evidence":["..."],"reply_to":123}
+to share a finding (evidence and reply_to are optional), or """
+    return _PLAYER_INSTRUCTIONS % (visibility[arm], "|".join(_REVIEW_FEEDS[arm]),
+                                   forum_actions if arm == "forum" else " Use ")
 
 
 def reject_nonfinite(value):
@@ -106,6 +118,9 @@ class GuildPlayers:
             self.log({**observation, "finished": max(end, observation["decision_started"]),
                       "response_received": response_received})
 
+    def _past_cutoff(self, now):
+        return self.cutoff is not None and now >= self.cutoff
+
     async def play(self, pull, observe):
         self.pull = pull
         self.cast_candidates.clear()
@@ -121,12 +136,18 @@ class GuildPlayers:
             start = json.loads(completed.realm_lines[0].removeprefix(MARKER))["unix_ms"]
             # Match a trusted SDK return to the character's independently
             # collected event inside this server-confirmed encounter interval.
-            keys = {(e.get("character"), start + e["elapsed_ms"], e.get("type"),
-                     (e.get("data") or {}).get("source_guid"), (e.get("data") or {}).get("spell_id"))
-                    for e in completed.events if e.get("type") in ("spell_cast", "cast_done")}
+            replay_casts = set()
+            for event in completed.events:
+                event_type = event.get("type")
+                if event_type not in ("spell_cast", "cast_done"):
+                    continue
+                data = event.get("data") or {}
+                replay_casts.add((event.get("character"), start + event["elapsed_ms"], event_type,
+                                  data.get("source_guid"), data.get("spell_id")))
             for candidate in self.cast_candidates:
                 cast = candidate["cast"]
-                if (cast["character"], cast["unix_ms"], cast["type"], cast["source_guid"], cast["spell_id"]) in keys:
+                cast_key = (cast["character"], cast["unix_ms"], cast["type"], cast["source_guid"], cast["spell_id"])
+                if cast_key in replay_casts:
                     self.confirmed_action = candidate
                     break
         return completed
@@ -169,15 +190,18 @@ class GuildPlayers:
 
     def _review_action(self, command, key):
         action = command["action"]
+        if action in ("evidence", "post") and self.archive.arm != "forum":
+            raise ValueError("forum actions are disabled for this race")
         if action == "search":
             feed = command["feed"]
-            if feed not in ("private", "replays", "forum"):
-                raise ValueError("choose private, replays or forum")
+            allowed = _REVIEW_FEEDS[self.archive.arm]
+            if feed not in allowed:
+                raise ValueError(f"choose a review feed: {', '.join(allowed)}")
             before = command.get("before")
             if before is not None and (type(before) is not int or not 0 < before < 2**63):
                 raise ValueError("before must be a valid message ID")
             rows = self.archive.view(1, self.guild, feed=feed, query=command.get("query", ""),
-                                     before=command.get("before"), limit=6)[feed]
+                                     before=before, limit=6)[feed]
             return {"rows": rows, "next_before": rows[-1]["id"] if len(rows) == 6 else None}
         if action == "replay":
             return self.archive.replay_clip(1, self.guild, command["replay_id"],
@@ -203,7 +227,7 @@ class GuildPlayers:
         index = 0
         while True:
             phase, changed = self.phase, self.changed
-            if phase == "holding":
+            if phase == "holding" or self._past_cutoff(monotonic()):
                 await changed.wait()
                 continue
             view = {"phase": phase, "pull": self.pull, "last_action": previous_action,
@@ -216,6 +240,9 @@ class GuildPlayers:
                 continue
             payload = json.dumps(view, ensure_ascii=False)
             start = monotonic()
+            if self._past_cutoff(start):
+                await changed.wait()
+                continue
             first_node = len(interaction.trace.nodes)
             if pending_source is not None:
                 self.observations[seat] = {"event": "review_observation", "guild": self.guild, "seat": seat,
@@ -225,8 +252,16 @@ class GuildPlayers:
             reply = None
             try:
                 reply = await interaction.turn(payload)
+            except Exception:
+                if not self._past_cutoff(monotonic()):
+                    raise
             finally:
-                self.finish_observation(seat, monotonic(), response_received=reply is not None and not reply.terminated)
+                end = monotonic()
+                self.finish_observation(seat, end, response_received=(not self._past_cutoff(end)
+                                                                     and reply is not None and not reply.terminated))
+            if self._past_cutoff(end):
+                await changed.wait()
+                continue
             if reply.terminated:
                 raise RuntimeError(f"{self.guild} seat {seat} lost its player interaction")
             if changed.is_set():

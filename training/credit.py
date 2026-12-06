@@ -65,23 +65,30 @@ def score_chains(episodes, credit, trainable_traces, assign_advantages, trainabl
         if (set(receipt["guild_rewards"]) != guilds or receipt["condition"] != first["condition"]
                 or receipt["seats"] != first["seats"]):
             raise ValueError("RLOO requires independent chains from the same task condition")
-        expected = {(g, t, s) for g in guilds for t in (1, 2) for s in range(receipt["seats"])}
-        observed = [(g, t, s) for _, g, t, s in traces]
-        if set(observed) != expected or len(observed) != len(expected):
+        expected_roster = {
+            (guild, generation, seat)
+            for guild in guilds
+            for generation in (1, 2)
+            for seat in range(receipt["seats"])
+        }
+        observed_roster = [(guild, generation, seat) for _, guild, generation, seat in traces]
+        if set(observed_roster) != expected_roster or len(observed_roster) != len(expected_roster):
             raise ValueError("missing or duplicate generation/guild/seat in the training roster")
 
     # The guild arm compares corresponding guilds across replicas. The other two
     # arms receive one shared race return no matter how many guilds or roots ran.
-    keys = sorted(guilds) if credit == "guild" else [None]
-    by_key = {}
-    for key in keys:
+    is_guild_credit = credit == "guild"
+    scopes = sorted(guilds) if is_guild_credit else [None]
+    advantages_by_scope = {}
+    for scope in scopes:
         chain_returns = [
-            generation_returns(receipt["guild_rewards"][key] if key is not None
+            generation_returns(receipt["guild_rewards"][scope] if scope is not None
                                else receipt["race_rewards"], credit)
             for receipt, _ in chains.values()
         ]
-        by_key[key] = leave_one_out(chain_returns)
-    for index, (_, traces) in enumerate(chains.values()):
+        advantages_by_scope[scope] = leave_one_out(chain_returns)
+    for chain_index, (_, traces) in enumerate(chains.values()):
         for trace, guild, generation, _ in traces:
-            key = guild if credit == "guild" else None
-            assign_advantages(trace, by_key[key][index][generation - 1])
+            scope = guild if is_guild_credit else None
+            generation_advantages = advantages_by_scope[scope][chain_index]
+            assign_advantages(trace, generation_advantages[generation - 1])
