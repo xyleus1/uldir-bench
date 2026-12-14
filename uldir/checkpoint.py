@@ -23,7 +23,13 @@ SNAPSHOT = PurePosixPath("hub", "models--" + MODEL.replace("/", "--"), "snapshot
 INDEX = "model.safetensors.index.json"
 METADATA = {INDEX, "config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json",
             "vocab.json", "merges.txt", "chat_template.jinja", "LICENSE"}
-SHARDS = {f"model-{n:05d}-of-{SHARD_COUNT:05d}.safetensors" for n in range(1, SHARD_COUNT + 1)}
+
+
+def _shard_name(number):
+    return f"model-{number:05d}-of-{SHARD_COUNT:05d}.safetensors"
+
+
+SHARDS = {_shard_name(number) for number in range(1, SHARD_COUNT + 1)}
 
 
 def _json_bytes(document):
@@ -194,7 +200,15 @@ def _publish(bucket, key, document, directory):
             existing.unlink()
 
 
-def stage(uri, directory, workers):
+def _shard_range(value):
+    if match := re.fullmatch(r"([0-9]{1,3}):([0-9]{1,3})", value):
+        first, last = map(int, match.groups())
+        if 1 <= first <= last <= SHARD_COUNT:
+            return first, last
+    raise argparse.ArgumentTypeError(f"expected FIRST:LAST within 1:{SHARD_COUNT}")
+
+
+def stage(uri, directory, workers, shard_range=None):
     import fcntl
 
     bucket, prefix = _s3_prefix(uri)
@@ -208,22 +222,31 @@ def stage(uri, directory, workers):
         assets = _published_files()
         index, _ = _download(INDEX, assets[INDEX], directory)
         _validate_index(index)
+        names = sorted(assets, key=lambda name: (name in SHARDS, name))
+        if shard_range is not None:
+            first, last = shard_range
+            # A separate worker proceeds from the high end while the full job starts at shard one.
+            names = [_shard_name(number) for number in range(last, first - 1, -1)]
         records = {}
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {pool.submit(_stage_object, bucket, prefix, directory, name, assets[name]): name
-                       for name in sorted(assets, key=lambda name: (name in SHARDS, name))}
+                       for name in names}
             try:
                 for future in as_completed(futures):
                     name = futures[future]
                     records[name] = future.result()
-                    print(f"Verified S3 object {len(records)}/{len(assets)} {name}", flush=True)
+                    print(f"Verified S3 object {len(records)}/{len(names)} {name}", flush=True)
             finally:
                 for future in futures:
                     future.cancel()
-        document = {**_identity(), "snapshot": str(SNAPSHOT), "files": records}
-        _publish(bucket, f"{prefix}/{MANIFEST}", document, directory)
-    return {**_identity(), "s3": f"s3://{bucket}/{prefix}/", "files": len(records),
-            "bytes": sum(asset["size"] for asset in records.values())}
+        if shard_range is None:
+            document = {**_identity(), "snapshot": str(SNAPSHOT), "files": records}
+            _publish(bucket, f"{prefix}/{MANIFEST}", document, directory)
+    result = {**_identity(), "s3": f"s3://{bucket}/{prefix}/", "files": len(records),
+              "bytes": sum(asset["size"] for asset in records.values())}
+    if shard_range is not None:
+        result.update(shard_range=shard_range, manifest_published=False)
+    return result
 
 
 def _cache_manifest(cache):
@@ -297,6 +320,8 @@ def main(argv=None):
     upload = commands.add_parser("stage", help="download, verify, and publish an Ohio S3 snapshot")
     upload.add_argument("--s3", required=True, help="destination bucket and prefix before the revision suffix")
     upload.add_argument("--work-dir", required=True, type=Path, help="private disk for resumable downloads")
+    upload.add_argument("--shard-range", type=_shard_range, metavar="FIRST:LAST",
+                        help="upload an inclusive slice of weight shards without publishing a manifest")
     cache = commands.add_parser("verify-cache", help="hydrate and hash every file at the mounted cache root")
     cache.add_argument("--cache", required=True, type=Path, help="cache root linked to the S3 revision prefix")
     ready = commands.add_parser("check-cache", help="check that a mount presents the previously verified cache")
@@ -308,7 +333,7 @@ def main(argv=None):
         parser.error("--workers must be between 1 and 32")
     try:
         if args.command == "stage":
-            result = stage(args.s3, args.work_dir, args.workers)
+            result = stage(args.s3, args.work_dir, args.workers, args.shard_range)
         elif args.command == "verify-cache":
             result = verify_cache(args.cache, args.workers)
         else:

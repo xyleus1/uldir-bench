@@ -1,7 +1,9 @@
+from argparse import ArgumentTypeError
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +11,41 @@ from uldir import checkpoint
 
 
 class CheckpointTests(unittest.TestCase):
+    def test_shard_range_rejects_unbounded_or_reversed_inputs(self):
+        self.assertEqual(checkpoint._shard_range("1:213"), (1, 213))
+        self.assertEqual(checkpoint._shard_range("107:107"), (107, 107))
+        for value in ("0:3", "3:214", "213:107", "1:", "1-2", "107:213:214"):
+            with self.subTest(value=value), self.assertRaises(ArgumentTypeError):
+                checkpoint._shard_range(value)
+
+    def test_shard_worker_uploads_only_its_slice_and_full_worker_publishes(self):
+        low, high = map(checkpoint._shard_name, (212, 213))
+        asset = {"size": 10, "sha256": "a" * 64}
+        assets = {name: asset for name in (checkpoint.INDEX, "config.json", low, high)}
+        fake_lock = SimpleNamespace(LOCK_EX=2, LOCK_NB=4, flock=lambda *_: None)
+        bucket = SimpleNamespace(stdout=json.dumps({"LocationConstraint": checkpoint.REGION}))
+        with (TemporaryDirectory() as root, patch.dict("sys.modules", {"fcntl": fake_lock}),
+              patch.object(checkpoint, "_aws", return_value=bucket),
+              patch.object(checkpoint, "_published_files", return_value=assets),
+              patch.object(checkpoint, "_download", return_value=(Path("index"), asset["sha256"])),
+              patch.object(checkpoint, "_validate_index"),
+              patch.object(checkpoint, "_stage_object", return_value=asset) as upload,
+              patch.object(checkpoint, "_publish") as publish):
+            uri = "s3://private-bucket/uldir/checkpoints"
+            sliced = checkpoint.stage(uri, Path(root), 1, (212, 213))
+            self.assertEqual([call.args[3] for call in upload.call_args_list], [high, low])
+            self.assertEqual(sliced["shard_range"], (212, 213))
+            self.assertEqual(sliced["files"], 2)
+            self.assertFalse(sliced["manifest_published"])
+            publish.assert_not_called()
+
+            upload.reset_mock()
+            complete = checkpoint.stage(uri, Path(root), 1)
+            self.assertEqual(complete["files"], len(assets))
+            self.assertCountEqual([call.args[3] for call in upload.call_args_list], assets)
+            publish.assert_called_once()
+            self.assertEqual(publish.call_args.args[2]["files"], assets)
+
     def test_reuse_requires_matching_upstream_digest_and_s3_checksum(self):
         asset = {"size": 18, "sha256": "a" * 64}
         upstream = {"ContentLength": 18, "ServerSideEncryption": "AES256", "ChecksumSHA256": "sha256-2",

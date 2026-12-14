@@ -37,6 +37,8 @@ python3 -m uldir.checkpoint stage --s3 s3://<private-bucket>/uldir/checkpoints \
   --work-dir /mnt/uldir/model-transfer --workers 8
 ```
 
+A second CPU worker can use the same S3 prefix and its own spool with `--shard-range 107:213`. It processes only those inclusive weight shard numbers, starting at the high end. Keep the full staging command running so it can verify all files and publish the manifest.
+
 Use the emitted revision prefix for an FSx for Lustre data repository association mounted at `/mnt/hf`. Give FSx read access to the S3 data and its encryption key if applicable. Import file metadata before running cache verification from a CPU client. Verification reads and checks every byte, which hydrates the files before GPU startup.
 
 ```sh
