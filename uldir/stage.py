@@ -1,6 +1,5 @@
 """Stage private HavenCore templates and independent, persistent raid projects on Linux."""
 
-import csv
 import hashlib
 import json
 import math
@@ -14,12 +13,12 @@ import tempfile
 import time
 from contextlib import contextmanager
 
+from bfa_player.client import BUILD, CIRCLE_SHA256, verified_executable
 from uldir.race import resolve_guild_count
 from world.preflight import DATABASES, problems
 
 REPO = Path(__file__).resolve().parents[1]
 WORLD = REPO / "world"
-BUILD = 35662
 RPC_BASE = 8800
 # Class, Horde race and specialization for seats on Method's opening Taloc roster.
 # The historical roster records classes. Specializations below are deployment assumptions.
@@ -70,7 +69,7 @@ def _digest(path):
 def _recipe():
     paths = ["world/stage_players.cpp", "world/prepare.sh", "world/staging.patch", "world/extract.sh",
              "world/havencore.patch", "world/database.py", "world/sockets.sql", "world/compose.yml",
-             "world/preflight.py", "historical/opening.jsonl", "uldir/stage.py"]
+             "world/preflight.py", "historical/opening.jsonl", "bfa_player/client.py", "uldir/stage.py"]
     return hashlib.sha256("".join(_digest(REPO / path) for path in paths).encode()).hexdigest()
 
 
@@ -88,18 +87,7 @@ def client_path(root, source):
         directory = Path(source).expanduser().resolve()
     if directory.name == "_retail_" and (directory.parent / ".build.info").is_file():
         directory = directory.parent
-    info = directory / ".build.info"
-    if not info.is_file() or not (directory / "Data").is_dir():
-        raise ValueError(f"{directory} must contain .build.info and the private game Data directory")
-    if not any((p / "Wow.exe").is_file() for p in (directory, directory / "_retail_")):
-        raise ValueError("missing playable Windows Wow.exe in the private WoW installation")
-    with info.open(encoding="utf-8-sig") as stream:
-        records = csv.reader(stream, delimiter="|")
-        columns = [key.split("!")[0] for key in next(records)]
-        valid = any(r.get("Version") == "8.3.7.35662" and r.get("Active", "1") == "1"
-                    and r.get("Product", "wow") == "wow" for r in (dict(zip(columns, row)) for row in records))
-    if not valid:
-        raise ValueError("expected an active WoW 8.3.7.35662 record in .build.info")
+    verified_executable(directory)
     return directory
 
 
@@ -176,7 +164,10 @@ def _overlay(folder, client, roster, template=False):
                 "depends_on": ["bnetserver"], "restart": "unless-stopped",
                 "environment": {"BFA_REALM": "127.0.0.1", "RPC_PORT": str(RPC_BASE+i),
                                 "ULDIR_LOGIN_FILE": "/seat/login.json", "DISPLAY": f":{42+i}"},
-                "volumes": [f"{client}:/client:ro", f"{folder / 'seats' / str(i+1)}:/seat"],
+                # Wine's CASC opens need write access to the host's working Data copy.
+                # Keep the executable and each seat's game settings on separate mounts.
+                "volumes": [f"{client}:/client:ro", f"{folder / 'seats' / str(i+1)}:/seat",
+                            f"{client / 'Data'}:/client/Data:rw"],
             }
     # The default single-host Docker address pools can run out before the 100th guild.
     return {"services": services, "networks": {"default": {"ipam": {"config": [{"subnet": (folder / "subnet").read_text().strip()}]}}}}
@@ -286,16 +277,19 @@ def _taloc(project):
     """The release puts a local passenger offset in an ordinary map spawn. Split its Mythic row."""
     source = 210456400
     raw = project.sql("USE bfa_world; SELECT c.guid,c.spawnDifficulties,c.position_x,c.position_y,c.position_z,c.orientation,"
-        "g.position_x,g.position_y,g.position_z,g.orientation,s.LocX,s.LocY,s.LocZ,s.Facing "
+        "g.position_x,g.position_y,g.position_z,g.orientation,s.LocX,s.LocY,s.LocZ,s.Facing,"
+        "t.displayId,t.Data0,t.Data1,t.Data6 "
         "FROM creature c JOIN gameobject g ON g.id=287464 AND g.map=c.map "
         "JOIN gameobject_template t ON t.entry=g.id AND t.type=11 "
         "JOIN world_safe_locs s ON s.ID=6552 AND s.MapID=c.map "
         "WHERE c.id=137119 AND c.map=1861 AND FIND_IN_SET('16',c.spawnDifficulties) "
         "AND g.guid=210414376 AND NOT EXISTS(SELECT 1 FROM transports WHERE entry=g.id);")
     fields = raw.split("\t")
-    if len(fields) != 14 or fields[:2] != [str(source), "14,15,16,17"]:
+    if len(fields) != 18 or fields[:2] != [str(source), "14,15,16,17"]:
         raise ValueError("unexpected Taloc spawn, elevator or entrance")
-    dx,dy,dz,do,ex,ey,ez,eo,sx,sy,sz,sd = map(float, fields[2:])
+    if fields[14:] != ["49103", "90000", "0", "0"]:
+        raise ValueError("Taloc elevator differs from the verified build animation")
+    dx,dy,dz,do,ex,ey,ez,eo,sx,sy,sz,sd = map(float, fields[2:14])
     observed = (dx,dy,dz,do,ex,ey,ez,eo,sx,sy,sz,sd)
     pinned = (-17.5101,.185685,.136842,6.28056,-269.164,-256.042,1120.57,3.22886,
               -349.704,-255.621,1120.95,357.276)
@@ -316,6 +310,9 @@ def _taloc(project):
           OR ConditionValue2={source});""")
     if deps != "1\t0\t0\t0\t0":
         raise ValueError("unexpected Taloc spawn dependencies")
+    # The world loader consumes radians. The build-35662 transport animation is
+    # at the upper floor at 90,500 ms, which is the second stop-frame slot.
+    bearing = math.radians(sd)
     clone = project.sql(f"""USE bfa_world;
         CREATE TEMPORARY TABLE mythic_taloc LIKE creature;
         CREATE TEMPORARY TABLE mythic_taloc_addon LIKE creature_addon;
@@ -329,13 +326,14 @@ def _taloc(project):
         UPDATE creature SET spawnDifficulties='14,15,17' WHERE guid={source};
         INSERT INTO creature SELECT * FROM mythic_taloc;
         INSERT INTO creature_addon SELECT * FROM mythic_taloc_addon;
+        UPDATE world_safe_locs SET Facing={bearing} WHERE ID=6552 AND MapID=1861;
+        UPDATE gameobject_template SET Data1=2,Data6=90500 WHERE entry=287464 AND type=11;
         COMMIT;
         SELECT guid FROM creature WHERE id=137119 AND map=1861 AND FIND_IN_SET('16',spawnDifficulties);""")
     if not clone.isdecimal() or int(clone) == source:
         raise RuntimeError("failed to isolate the Mythic Taloc spawn")
     # The first two passage doors start open. At the default seven yards/second,
     # follow the entrance bearing until the ordinary target/approach SDK can take over.
-    bearing = math.radians(sd)
     along = (x-sx)*math.cos(bearing) + (y-sy)*math.sin(bearing)
     across = abs((x-sx)*math.sin(bearing) - (y-sy)*math.cos(bearing))
     if not 90 < along < 105 or across > 8 or abs(z-sz) > 2:
@@ -346,7 +344,7 @@ def _taloc(project):
         route.append({"action":"forward","seconds":round(seconds % 3, 3)})
     return {"source_guid":source, "mythic_guid":int(clone), "local_offset":[dx,dy,dz,do],
             "elevator":[ex,ey,ez,eo], "world_position":[x,y,z,orientation],
-            "entry_position":[sx,sy,sz], "entry_bearing_deg":sd, "route":route}
+            "entry_position":[sx,sy,sz], "entry_bearing_deg":sd, "elevator_start_stop_ms":90500, "route":route}
 
 
 
@@ -410,7 +408,7 @@ def _seed_db(project, root, roster, template):
     project.run("stop", "mysql")
 
 
-def _identity(players, guild, snapshot, fresh, timeout):
+def _identity(players, guild, snapshot, fresh, timeout, client_sha256=None):
     from concurrent.futures import ThreadPoolExecutor
     from urllib.error import URLError
     from wow import Player, RPCError
@@ -420,6 +418,8 @@ def _identity(players, guild, snapshot, fresh, timeout):
         api = Player(row["character"], row["rpc_url"])
         expected = {"character": api.character, "guild": guild, "opening_snapshot": snapshot, "build": BUILD,
                     "account_security": 0, "in_world": True}
+        if client_sha256:
+            expected["client_sha256"] = client_sha256
         if fresh:
             expected.update(map=1642, at_entrance=True, difficulty=16)
         last = "waiting for an ordinary character to enter the world"
@@ -430,7 +430,12 @@ def _identity(players, guild, snapshot, fresh, timeout):
                                                    for k, v in expected.items())
                         and isinstance(seen.get("guid"), str) and seen["guid"]
                         and isinstance(seen.get("session_id"), str) and seen["session_id"]):
-                    return {k: seen[k] for k in ("character", "guid", "map", "difficulty", "session_id")}
+                    receipt = {k: seen[k] for k in ("character", "guid", "map", "difficulty", "session_id")}
+                    if client_sha256:
+                        receipt["client_sha256"] = seen["client_sha256"]
+                    return receipt
+                if client_sha256 and isinstance(seen, dict) and seen.get("client_sha256") != client_sha256:
+                    raise ValueError(f"{guild}/{api.character}: live client did not attest the approved Circle SHA-256")
                 last = "live identity or location differs from staged character"
             except (RPCError, URLError, ConnectionError, TimeoutError, OSError) as error:
                 last = type(error).__name__
@@ -460,8 +465,10 @@ def _deploy_guild(root, core, client, fixture, group_dir, guild, smoke, env):
             if os.getuid() == 0:
                 for entry in (seat / "login.json", seat / "seat.json", seat):
                     os.chown(entry, 1000, 1000)
-        _json(lease, {"name": project.name, "phase": "prepared", "opening_snapshot": fixture["opening_snapshot"]})
-    elif _read(lease).get("opening_snapshot") != fixture["opening_snapshot"]:
+        _json(lease, {"name": project.name, "phase": "prepared", "opening_snapshot": fixture["opening_snapshot"],
+                      "client_sha256": CIRCLE_SHA256})
+    state = _read(lease)
+    if state.get("opening_snapshot") != fixture["opening_snapshot"]:
         raise RuntimeError("realm belongs to a different opening fixture")
     project.run("up", "-d", "--no-build", "--no-recreate", "worldserver", "bnetserver",
                 *(f"player-{i+1}" for i in range(len(roster))))
@@ -473,14 +480,50 @@ def _deploy_guild(root, core, client, fixture, group_dir, guild, smoke, env):
             raise RuntimeError("player RPC must bind a private loopback port")
         players.append({"character": row["character"], "rpc_url": f"http://127.0.0.1:{port}/rpc"})
     verified = folder / "verified"
+    client_sha256 = state.get("client_sha256")
     observations = _identity(players, guild, fixture["opening_snapshot"], not verified.exists(),
-                             int(os.environ.get("ULDIR_LOGIN_TIMEOUT", "900")))
+                             int(os.environ.get("ULDIR_LOGIN_TIMEOUT", "900")), client_sha256)
     log = folder / "logs/UldirEvents.log"
     if not log.is_file():
         raise RuntimeError(f"worldserver did not open encounter journal {log}")
     if not verified.exists():
         _json(verified, {"opening_snapshot": fixture["opening_snapshot"], "players": observations})
-    return {"project": project.name, "realm_log": str(log), "players": players}
+    return {"project": project.name, "realm_log": str(log), "players": players, "client_sha256": client_sha256}
+
+
+def _opening_readiness(fleet, snapshot):
+    from concurrent.futures import ThreadPoolExecutor
+    from uldir.realm_bridge import RealmBridge
+
+    projects = {info["project"] for info in fleet.values()}
+    if len(projects) != len(fleet):
+        raise ValueError("guilds must use distinct realm projects and databases")
+    endpoints = [row["rpc_url"] for info in fleet.values() for row in info["players"]]
+    if len(set(endpoints)) != len(endpoints):
+        raise ValueError("guilds must use distinct private player RPC ports")
+    journals = set()
+    for guild, info in fleet.items():
+        subject = RealmBridge(guild, Path(info["realm_log"]), [], snapshot)
+        if len(info["players"]) != len(SEATS):
+            raise ValueError(f"{guild}: expected {len(SEATS)} opening seats")
+        if subject.lease_path.exists():
+            raise ValueError(f"{guild}: use an unused allocation to qualify the opening")
+        details = subject.log.stat()
+        journal = (details.st_dev, details.st_ino)
+        if journal in journals:
+            raise ValueError(f"{guild}: expected a distinct native encounter journal")
+        journals.add(journal)
+        with subject.log.open("rb") as stream:
+            subject.check_fresh_log(stream)
+
+    def check(guild):
+        return _identity(fleet[guild]["players"], guild, snapshot, True, 15, CIRCLE_SHA256)
+
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=min(len(fleet), 4)) as pool:
+        identities = dict(zip(fleet, pool.map(check, fleet)))
+    return {"checked_unix_ms": time.time_ns() // 1_000_000, "elapsed_ms": round((time.monotonic() - started) * 1000),
+            "live_seats": len(endpoints), "identities": identities}
 
 
 def _refs(root, fixture):
@@ -521,8 +564,11 @@ def stage(scale, *, dry_run=False, smoke_only=False, realms_only=False, guild_co
     if allocation:
         out = out / allocation
     race_guilds = 0 if smoke_only else count
-    plan = {"scale": scale, "difficulty": difficulty, "smoke_seats": 1, "guilds": race_guilds,
-            "race_seats": race_guilds * len(SEATS), "build": BUILD, "smoke_manifest": str(out / "smoke.json")}
+    with_smoke = smoke_only or not realms_only
+    plan = {"scale": scale, "difficulty": difficulty, "smoke_seats": int(with_smoke), "guilds": race_guilds,
+            "race_seats": race_guilds * len(SEATS), "build": BUILD}
+    if with_smoke:
+        plan["smoke_manifest"] = str(out / "smoke.json")
     if not smoke_only:
         from uldir.policy import MODEL, REVISION, PRECISION
         plan["policy"] = {"model": MODEL, "revision": REVISION, "precision": PRECISION}
@@ -583,10 +629,12 @@ def stage(scale, *, dry_run=False, smoke_only=False, realms_only=False, guild_co
         snapshot = fixture["opening_snapshot"]
         out.mkdir(parents=True, exist_ok=True)
         refs = _refs(root, fixture)
-        smoke = _deploy_guild(root, core, client, fixture, out, "smoke", True, env)
-        _json(out / "smoke.json", {"purpose": "smoke", "build": BUILD, "opening_snapshot": snapshot,
-              "guild": "smoke", "realm_log": smoke["realm_log"], "player": smoke["players"][0],
-              "spell_id": 100780, "route": fixture["taloc"]["route"]})
+        if with_smoke:
+            smoke = _deploy_guild(root, core, client, fixture, out, "smoke", True, env)
+            _json(out / "smoke.json", {"purpose": "smoke", "build": BUILD, "opening_snapshot": snapshot,
+                  "client_sha256": smoke["client_sha256"], "guild": "smoke", "realm_log": smoke["realm_log"],
+                  "player": smoke["players"][0], "spell_id": 100780, "route": fixture["taloc"]["route"],
+                  "entry_position": fixture["taloc"]["entry_position"]})
         result = {**plan, "opening_snapshot": snapshot, "manuals": str(refs), "template": str(metadata)}
         if not smoke_only:
             if not realms_only:
@@ -599,5 +647,13 @@ def stage(scale, *, dry_run=False, smoke_only=False, realms_only=False, guild_co
             for i in range(count):
                 guild = f"guild-{i}"
                 fleet[guild] = _deploy_guild(root, core, client, fixture, out, guild, False, env)
-            _json(out / "realms.json", {"build": BUILD, "opening_snapshot": snapshot, "guilds": fleet})
+            manifest = out / "realms.json"
+            if manifest.exists():
+                previous = _read(manifest)
+                _json(manifest, {**previous, "build": BUILD, "opening_snapshot": snapshot, "guilds": fleet})
+            else:
+                readiness = _opening_readiness(fleet, snapshot)
+                _json(manifest, {"build": BUILD, "opening_snapshot": snapshot, "client_sha256": CIRCLE_SHA256,
+                                 "guilds": fleet, "opening_readiness": readiness})
+                result["verified_race_seats"] = readiness["live_seats"]
         return result

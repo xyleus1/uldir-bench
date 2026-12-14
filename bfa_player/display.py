@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import threading
 import time
 
 
@@ -46,6 +47,7 @@ class Display:
     def __init__(self, name):
         self.env = {**os.environ, "DISPLAY": name}
         self.name = name
+        self.input_lock = threading.RLock()
         self.origin = (1, 1)
 
     def frames(self):
@@ -55,13 +57,13 @@ class Display:
         with mss.mss(display=self.name) as screen:
             last_search = 0.0
             while True:
-                raw = screen.grab({"left": 0, "top": 0, "width": 512, "height": 200})
+                raw = screen.grab({"left": 0, "top": 0, "width": 512, "height": 288})
                 image = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
                 frame = read_frame(image, self.origin)
                 # Window decoration may move the upper-left game viewport on first login.
                 if frame is None and time.monotonic() - last_search > 1:
                     last_search = time.monotonic()
-                    for y in range(0, 100):
+                    for y in range(224):
                         for x in range(0, 96):
                             if (frame := read_frame(image, (x, y))) is not None:
                                 self.origin = x, y
@@ -73,28 +75,31 @@ class Display:
                 time.sleep(0.025)
 
     def run(self, *args):
-        subprocess.run(
-            ["xdotool", *args],
-            env=self.env,
-            check=True,
-            timeout=4,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        with self.input_lock:
+            subprocess.run(
+                ["xdotool", *args],
+                env=self.env,
+                check=True,
+                timeout=4,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
 
     def command(self, line):
         if len(line.encode("utf-8")) > 245 or any(ord(c) < 32 for c in line):
             raise ValueError("invalid chat command length or control character")
-        self.run("key", "Return")
-        self.run("type", "--clearmodifiers", "--delay", "1", "--", line)
-        self.run("key", "Return")
+        with self.input_lock:
+            self.run("key", "Return")
+            self.run("type", "--clearmodifiers", "--delay", "1", "--", line)
+            self.run("key", "Return")
 
     def hold(self, key, seconds):
-        self.run("keydown", key)
-        try:
-            time.sleep(seconds)
-        finally:
-            self.run("keyup", key)
+        with self.input_lock:
+            self.run("keydown", key)
+            try:
+                time.sleep(seconds)
+            finally:
+                self.run("keyup", key)
 
     def point(self, x, y, viewport, button=None):
         width, height = viewport
@@ -103,6 +108,7 @@ class Display:
         # The addon header locates the viewport even in a decorated window.
         px = max(0, self.origin[0] - 1) + round(x * (width - 1) / 100)
         py = max(0, self.origin[1] - 1) + round(y * (height - 1) / 100)
-        self.run("mousemove", str(px), str(py))
-        if button is not None:
-            self.run("click", str(button))
+        with self.input_lock:
+            self.run("mousemove", str(px), str(py))
+            if button is not None:
+                self.run("click", str(button))

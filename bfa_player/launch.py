@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import time
 
+from .client import CIRCLE_SHA256, verified_executable
+
 
 def link_once(source, dest):
     if dest.is_symlink() and dest.resolve() == source.resolve():
@@ -19,9 +21,7 @@ def link_once(source, dest):
 def prepare(source, seat, addon, realm):
     if not re.fullmatch(r"[A-Za-z0-9.:-]+", realm):
         raise ValueError("invalid private realm host")
-    retail = source / "_retail_" if (source / "_retail_" / "Wow.exe").is_file() else source
-    if not (retail / "Wow.exe").is_file() or not any((d / "Data").is_dir() for d in (retail, source)):
-        raise ValueError("private client must contain Windows Wow.exe and the matching Data directory")
+    retail = verified_executable(source).parent
     root = seat / "game"
     game = root / "_retail_" if retail != source else root
     game.mkdir(parents=True, exist_ok=True)
@@ -80,6 +80,7 @@ def main():
         Path(__file__).parent / "UldirPlayer",
         os.environ.get("BFA_REALM", "127.0.0.1"),
     )
+    os.environ["ULDIR_CLIENT_SHA256"] = CIRCLE_SHA256
     display = subprocess.Popen(
         ["Xvfb", os.environ["DISPLAY"], "-screen", "0", "1024x768x24", "-nolisten", "tcp"]
     )

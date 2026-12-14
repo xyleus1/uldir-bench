@@ -1,11 +1,11 @@
 services:
   qwen:
-    image: uldir-vllm:0.34.0
+    image: uldir-vllm:${ULDIR_VLLM_VERSION:-0.34.0}
     build:
       context: ../uldir
       dockerfile_inline: |
-        FROM vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
-        COPY vllm_identity.py /opt/uldir/uldir/vllm_identity.py
+        FROM ${ULDIR_VLLM_BASE:-vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1}
+        COPY vllm_identity.py checkpoint.py efa_probe.py policy.py __init__.py /opt/uldir/uldir/
     network_mode: host
     ipc: host
     environment:

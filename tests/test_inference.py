@@ -149,3 +149,25 @@ class InferenceTests(unittest.TestCase):
             p.write_text(json.dumps({"nodes": [{"context": "aws0", "address": "10.1.1.1", "cache": "/hf"}]}))
             with patch.dict("os.environ", {"ULDIR_INFERENCE_CLUSTER": str(p)}, clear=True):
                 self.assertEqual(inference_url(), "http://10.1.1.1:8000/v1")
+
+    def test_offline_start_rejects_mismatched_rank_cache_receipts(self):
+        nodes = [{"context": str(rank), "address": f"10.0.0.{rank + 1}", "cache": "/hf"}
+                 for rank in range(6)]
+
+        def compose(node, project, config, args, **kwargs):
+            service = config["services"]["qwen"]
+            self.assertTrue(service["volumes"][0]["read_only"])
+            self.assertFalse(service["volumes"][0]["bind"]["create_host_path"])
+            self.assertEqual(service["environment"]["HF_HUB_OFFLINE"], "1")
+            self.assertIn(args[0], ("build", "run"))
+            if args[0] == "run":
+                return NS(stdout=json.dumps({"manifest_sha256": "different" if node == nodes[-1] else "same"}))
+
+        def gpu(node):
+            return [(f"{node['context']}-{index}", 143771, 9.0) for index in range(8)]
+
+        with (patch.dict("os.environ", {"ULDIR_INFERENCE_CLUSTER": "inventory"}, clear=True),
+              patch("uldir.inference._inventory", return_value={"nodes": nodes, "offline_cache": True}),
+              patch("uldir.inference._gpus", side_effect=gpu), patch("uldir.inference._compose", side_effect=compose),
+              self.assertRaisesRegex(RuntimeError, "different checkpoint manifests")):
+            ensure_inference(".")

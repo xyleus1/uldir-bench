@@ -1,7 +1,9 @@
 import contextlib
+import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier
 import unittest
 from unittest.mock import Mock, patch
 
@@ -37,15 +39,20 @@ class StageTests(unittest.TestCase):
                 smoke = stage.stage(scale, dry_run=True, smoke_only=True)
                 self.assertNotIn("race_manifest", smoke)
                 self.assertEqual(smoke["race_seats"], 0)
+                realms = stage.stage(scale, dry_run=True, realms_only=True)
+                self.assertNotIn("smoke_manifest", realms)
+                self.assertEqual(realms["smoke_seats"], 0)
+                self.assertFalse(realms["stage_frozen_inference"])
 
     def test_stage_preview_accepts_a_whole_guild_override(self):
         result = stage.stage("test", dry_run=True, guild_count=3, difficulty="mythic")
         self.assertEqual((result["guilds"], result["race_seats"], result["difficulty"]), (3, 60, "mythic"))
 
-    def test_old_or_inactive_client_rejected_before_import(self):
+    def test_wrong_client_rejected_before_import(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "Data").mkdir()
+            archive = root / "Data/data/data.000"
+            archive.parent.mkdir(parents=True)
             retail = root / "_retail_"
             retail.mkdir()
             (retail / "Wow.exe").touch()
@@ -55,7 +62,39 @@ class StageTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "35662"):
                     stage.client_path(root, str(retail))
             info.write_text("Version!STRING:0|Active!DEC:1|Product!STRING:0\n8.3.7.35662|1|wow\n")
-            self.assertEqual(stage.client_path(root, str(retail)), root.resolve())
+            with self.assertRaisesRegex(ValueError, "WoW Circle SHA-256"):
+                stage.client_path(root, str(retail))
+            with patch("bfa_player.client.CIRCLE_SHA256", hashlib.sha256(b"").hexdigest()):
+                with self.assertRaisesRegex(ValueError, "CASC"):
+                    stage.client_path(root, str(retail))
+                archive.touch()
+                self.assertEqual(stage.client_path(root, str(retail)), root.resolve())
+
+    def test_opening_readiness_checks_both_guilds_together_and_requires_unique_ports(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            fleet = {}
+            for realm in range(2):
+                journal = folder / f"realm-{realm}.log"
+                journal.touch()
+                players = [{"character": f"seat-{i}", "rpc_url": f"http://127.0.0.1:{8100+20*realm+i}/rpc"}
+                           for i in range(20)]
+                fleet[f"guild-{realm}"] = {"project": f"realm-{realm}", "realm_log": str(journal), "players": players}
+            together = Barrier(2, timeout=5)
+
+            def identity(players, guild, snapshot, fresh, timeout, client_sha256):
+                self.assertTrue(fresh)
+                self.assertEqual(client_sha256, stage.CIRCLE_SHA256)
+                together.wait()
+                return players
+
+            with patch.object(stage, "_identity", side_effect=identity):
+                receipt = stage._opening_readiness(fleet, "a" * 64)
+            self.assertEqual(receipt["live_seats"], 40)
+            self.assertEqual(set(receipt["identities"]), set(fleet))
+            fleet["guild-0"]["players"][0]["rpc_url"] = fleet["guild-1"]["players"][0]["rpc_url"]
+            with self.assertRaisesRegex(ValueError, "distinct private player RPC ports"):
+                stage._opening_readiness(fleet, "a" * 64)
 
     def test_preserve_twenty_seats_and_explicit_proxy_items(self):
         roster, seed = stage._roster()
@@ -80,6 +119,9 @@ class StageTests(unittest.TestCase):
                 self.assertTrue(port.startswith("127.0.0.1::"))
             homes = [v["volumes"][1] for k, v in services.items() if k.startswith("player-")]
             self.assertEqual(len(set(homes)), 20)
+            player_mounts = services["player-1"]["volumes"]
+            self.assertTrue(player_mounts[0].endswith(":/client:ro"))
+            self.assertTrue(player_mounts[2].endswith(":/client/Data:rw"))
             displays = {v["environment"]["DISPLAY"] for k,v in services.items() if k.startswith("player-")}
             self.assertEqual(len(displays), 20)
             template = stage._overlay(folder, folder / "client", roster, template=True)["services"]
@@ -117,7 +159,7 @@ class StageTests(unittest.TestCase):
 
     def test_mythic_taloc_preserves_other_difficulties_and_guards_physical_frame(self):
         source = ("210456400\t14,15,16,17\t-17.5101\t0.185685\t0.136842\t6.28056\t"
-                  "-269.164\t-256.042\t1120.57\t3.22886\t-349.704\t-255.621\t1120.95\t357.276")
+                  "-269.164\t-256.042\t1120.57\t3.22886\t-349.704\t-255.621\t1120.95\t357.276\t49103\t90000\t0\t0")
         project = Mock()
         project.sql.side_effect = [source, "1\t0\t0\t0\t0", "210456401"]
         correction = stage._taloc(project)
@@ -126,6 +168,8 @@ class StageTests(unittest.TestCase):
         self.assertAlmostEqual(y, -254.70086, places=4)
         self.assertAlmostEqual(z, 1120.70684, places=4)
         self.assertIn("spawnDifficulties='14,15,17'", project.sql.call_args.args[0])
+        self.assertIn("WHERE ID=6552 AND MapID=1861", project.sql.call_args.args[0])
+        self.assertIn("Data1=2,Data6=90500 WHERE entry=287464 AND type=11", project.sql.call_args.args[0])
         self.assertEqual(correction["route"][-1], {"action":"forward", "seconds":2.264})
         project.sql.side_effect = [source.replace("-17.5101", "-251.70435")]
         with self.assertRaisesRegex(ValueError, "geometry differs"):

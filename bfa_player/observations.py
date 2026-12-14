@@ -51,6 +51,8 @@ class Observations:
         ):
             raise Unavailable("invalid addon frame header")
         with self.changed:
+            if self.reconnecting and session == self.session:
+                return
             if session != self.session:
                 if self.session is not None and not self.reconnecting:
                     raise Unavailable("unexpected character session replacement")

@@ -683,3 +683,131 @@ index d026b29..e643739 100644
  #Logger.commands.gm    =3,Console Server GM
  Logger.commands.gm    =3,Console Server
  Logger.commands.ra    =3,Console Server
+diff --git a/src/server/game/Grids/ObjectGridLoader.cpp b/src/server/game/Grids/ObjectGridLoader.cpp
+--- a/src/server/game/Grids/ObjectGridLoader.cpp
++++ b/src/server/game/Grids/ObjectGridLoader.cpp
+@@ -125,7 +125,9 @@
+         T* obj = new T;
+ 
+         // Don't spawn at all if there's a respawn time
+-        if ((obj->GetTypeId() == TYPEID_UNIT && !map->GetCreatureRespawnTime(*i_guid)) || (obj->GetTypeId() == TYPEID_GAMEOBJECT && !map->GetGORespawnTime(*i_guid)))
++        if ((obj->GetTypeId() == TYPEID_UNIT && !map->GetCreatureRespawnTime(*i_guid))
++            || (obj->GetTypeId() == TYPEID_GAMEOBJECT && !map->GetGORespawnTime(*i_guid))
++            || obj->GetTypeId() == TYPEID_AREATRIGGER)
+         {
+             ObjectGuid::LowType guid = *i_guid;
+             //TC_LOG_INFO("misc", "DEBUG: LoadHelper from table: %s for (guid: %u) Loading", table, guid);
+diff --git a/src/server/game/Entities/GameObject/GameObject.cpp b/src/server/game/Entities/GameObject/GameObject.cpp
+--- a/src/server/game/Entities/GameObject/GameObject.cpp
++++ b/src/server/game/Entities/GameObject/GameObject.cpp
+@@ -2510,7 +2510,10 @@
+ 
+ void GameObject::SetTransportState(GOState state, uint32 stopFrame /*= 0*/)
+ {
+-    if (GetGoState() == state)
++    // The stopped state encodes the selected floor. A request for floor 2 must
++    // still take effect when the current state already reads TRANSPORT_STOPPED.
++    GOState requested = state == GO_STATE_TRANSPORT_ACTIVE ? state : GOState(GO_STATE_TRANSPORT_STOPPED + stopFrame);
++    if (GetGoState() == requested)
+         return;
+ 
+     ASSERT(GetGOInfo()->type == GAMEOBJECT_TYPE_TRANSPORT);
+@@ -2528,7 +2531,7 @@
+         ASSERT(state < GOState(GO_STATE_TRANSPORT_STOPPED + MAX_GO_STATE_TRANSPORT_STOP_FRAMES));
+         ASSERT(stopFrame < m_goValue.Transport.StopFrames->size());
+         m_goValue.Transport.PathProgress = getMSTime() + m_goValue.Transport.StopFrames->at(stopFrame);
+-        SetGoState(GOState(GO_STATE_TRANSPORT_STOPPED + stopFrame));
++        SetGoState(requested);
+     }
+ }
+ 
+diff --git a/src/server/game/Entities/Object/Updates/ViewerDependentValues.h b/src/server/game/Entities/Object/Updates/ViewerDependentValues.h
+--- a/src/server/game/Entities/Object/Updates/ViewerDependentValues.h
++++ b/src/server/game/Entities/Object/Updates/ViewerDependentValues.h
+@@ -105,8 +105,19 @@
+                 {
+                     if (uint32 transportPeriod = gameObject->GetTransportPeriod())
+                     {
+-                        float timer = float(gameObject->GetGOValue()->Transport.PathProgress % transportPeriod);
+-                        pathProgress = uint16(timer / float(transportPeriod) * 65535.0f);
++                        auto const& transport = gameObject->GetGOValue()->Transport;
++                        uint32 timer = transport.PathProgress % transportPeriod;
++                        // A stopped lift has a fixed animation phase. Its level remains a
++                        // timestamp, so reducing that level modulo the period would select
++                        // a different animation frame each time the lift is created.
++                        if (gameObject->GetGoType() == GAMEOBJECT_TYPE_TRANSPORT && gameObject->GetEntry() == 287464
++                            && gameObject->GetGoState() >= GO_STATE_TRANSPORT_STOPPED)
++                        {
++                            size_t stopFrame = gameObject->GetGoState() - GO_STATE_TRANSPORT_STOPPED;
++                            if (stopFrame < transport.StopFrames->size())
++                                timer = std::min(transport.StopFrames->at(stopFrame), transportPeriod);
++                        }
++                        pathProgress = uint16(float(timer) / float(transportPeriod) * 65535.0f);
+                     }
+                     break;
+                 }
+diff --git a/src/server/scripts/Zandalar/Uldir/boss_taloc.cpp b/src/server/scripts/Zandalar/Uldir/boss_taloc.cpp
+--- a/src/server/scripts/Zandalar/Uldir/boss_taloc.cpp
++++ b/src/server/scripts/Zandalar/Uldir/boss_taloc.cpp
+@@ -22,6 +22,8 @@
+ #include "SpellAuraEffects.h"
+ #include "GameObject.h"
+ #include "GameObjectAI.h"
++#include "InstanceScript.h"
++#include "Map.h"
+ #include "uldir.h"
+ 
+ const Position middle_pos = { -268.0f, -255.0f, 695.302f, 3.27f };
+@@ -125,15 +127,37 @@
+         }
+     }
+ 
++    GameObject* GetElevator() const
++    {
++        // The Mythic platform is a static map spawn, not an object owned by Taloc's spells.
++        if (IsMythic())
++            return me->GetMap()->GetGameObjectBySpawnId(210414376);
++        return me->GetGameObject(GO_TALOC_ELEVATOR);
++    }
++
++    void UpdateAI(uint32 diff) override
++    {
++        // Losing the final hostile can make UpdateVictim stop before the native
++        // encounter completes. Route a real all-player wipe through its normal reset.
++        if (IsMythic() && instance && instance->GetBossState(DATA_TALOC) == IN_PROGRESS && instance->IsWipe())
++        {
++            EnterEvadeMode(EVADE_REASON_NO_HOSTILES);
++            return;
++        }
++        BossAI::UpdateAI(diff);
++    }
++
+     void EnterEvadeMode(EvadeReason /*why*/) override
+     {
+         _JustReachedHome();
+         me->NearTeleportTo(me->GetHomePosition());
+         _DespawnAtEvade();
+         me->RemoveAllAreaTriggers();
+-        if (GameObject* taloc_elevator = me->GetGameObject(GO_TALOC_ELEVATOR))
+-        {
+-            taloc_elevator->SetTransportState(GO_STATE_TRANSPORT_STOPPED);
++        if (GameObject* taloc_elevator = GetElevator())
++        {
++            // The staged Mythic template marks the upper floor as its second stop.
++            uint32 stopFrame = IsMythic() ? taloc_elevator->GetGOInfo()->transport.startOpen : 0;
++            taloc_elevator->SetTransportState(GO_STATE_TRANSPORT_STOPPED, stopFrame ? stopFrame - 1 : 0);
+         }
+     }
+ 
+@@ -255,10 +279,8 @@
+         _JustDied();
+         Talk(SAY_DEATH);
+         me->RemoveAllAreaTriggers();
+-        if (GameObject* taloc_elevator = me->GetGameObject(GO_TALOC_ELEVATOR))
+-        {
++        if (GameObject* taloc_elevator = GetElevator())
+             taloc_elevator->SetTransportState(GO_STATE_TRANSPORT_ACTIVE);
+-        }
+     }
+ 
+ private:

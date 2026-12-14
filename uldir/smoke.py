@@ -1,13 +1,14 @@
 """One disposable, one-character live Taloc pull using the race recorder and public board."""
 import asyncio
 import json
+import math
 import os
 from pathlib import Path
 import re
 from time import monotonic
 from uuid import uuid4
 
-from wow import Player
+from wow import Player, RPCError
 from .forum import RaceArchive
 from .realm_bridge import BUILD, RealmBridge
 from .scoreboard import MARKER
@@ -22,6 +23,13 @@ def read_manifest(path):
     cfg["realm_log"] = (path.parent / cfg["realm_log"]).resolve(strict=True)
     if type(cfg.get("spell_id", 100780)) is not int or cfg.get("spell_id", 100780) <= 0:
         raise ValueError("smoke spell_id must be a positive, learned attack spell ID")
+    digest = cfg.get("client_sha256")
+    if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+        raise ValueError("invalid smoke client SHA-256")
+    position = cfg.get("entry_position")
+    if position is not None and (not isinstance(position, list) or len(position) != 3 or any(
+            type(value) not in (int, float) or not math.isfinite(value) for value in position)):
+        raise ValueError("invalid smoke entrance position")
     for step in cfg.get("route", []):
         if (step.get("action") not in ("forward", "backward", "turn")
                 or type(step.get("seconds")) not in (int, float) or not 0 < abs(step["seconds"]) <= 3
@@ -50,32 +58,132 @@ async def wait_entry(stream, character, deadline):
     raise TimeoutError("character did not enter Mythic Uldir in the private realm journal")
 
 
-async def drive(bridge, route, spell_id, entered, ended):
+async def drive(bridge, player, before, cfg, entered, started, ended, trace):
+    graphical = before.get("sdk") == "uldir-bfa-v1"
+    entry_position = cfg.get("entry_position")
+    spell_id = cfg.get("spell_id", 100780)
+
     async def act(code):
-        response = await bridge.act(0, "return " + code)
-        return response.get("result") if isinstance(response, dict) else None
+        try:
+            response = await bridge.act(0, "return " + code)
+        except RPCError as error:
+            if error.code != -32050 or error.detail != "no fresh in-world player observation":
+                raise
+            response = {"script_errors": [error.detail]}
+        if isinstance(response, dict):
+            trace.append({"action": code, **response})
+            return response.get("result")
+        return None
+
+    def check_floor(state):
+        if not graphical or not state:
+            return
+        if state.get("alive") is False:
+            if not started.is_set():
+                raise RuntimeError("ordinary player died before the Taloc pull")
+            return
+        if state.get("map") != 1861:
+            raise RuntimeError("ordinary player left Mythic Uldir during the Taloc approach")
+        position = state.get("position") or {}
+        height = position.get("z")
+        if entry_position is not None and isinstance(height, (int, float)) and height < entry_position[2] - 8:
+            raise RuntimeError("ordinary player fell below the Taloc approach floor")
 
     while not entered.done() and not ended.is_set():
-        await act("move.forward(0.4)")
+        movement = await act("move.forward(0.4)")
+        # A movement command can lose its display reply during the loading screen.
+        # Give the server entry time to arrive before sending another key hold.
+        if graphical and (not movement or movement.get("map") == 1861):
+            await asyncio.wait({entered}, timeout=3)
         await asyncio.sleep(.2)
     await entered
-    for step in route:
+
+    if graphical:
+        first_sample = None
+        ready_by = monotonic() + 45
+        while not ended.is_set():
+            state = await act("me.state()")
+            if state and state.get("map") == 1861 and state.get("difficulty") == 16 and state.get("alive"):
+                check_floor(state)
+                sample = state.get("sample_ms")
+                if type(sample) is int:
+                    if first_sample is not None and sample > first_sample:
+                        break
+                    first_sample = sample
+            if monotonic() >= ready_by:
+                raise TimeoutError("two fresh player observations did not arrive after the Mythic portal")
+            await asyncio.sleep(.25)
+        current = await identity(player)
+        if any(current.get(key) != before[key] for key in ("guid", "session_id")):
+            raise ValueError("the ordinary character session changed during the Taloc approach")
+
+    for step in cfg.get("route", []):
         if ended.is_set():
             return
-        await act(f"move.{step['action']}({step['seconds']})")
+        movement = await act(f"move.{step['action']}({step['seconds']})")
+        check_floor(movement)
+        if graphical and not movement:
+            raise RuntimeError("no player-visible reply to the staged Taloc approach input")
 
+    selected = False
+    opening_cast_at = None
     while not ended.is_set():
-        target = await act('target.name("Taloc")')
-        if isinstance(target, dict) and target.get("name") == "Taloc":
+        state = await act("me.state()") if graphical else {}
+        if graphical and not state:
+            await asyncio.sleep(.25)
+            continue
+        check_floor(state)
+        if state.get("alive") is False:
+            return  # The native encounter still has to record its own terminal outcome.
+        target = state.get("target")
+        if (target or {}).get("name") != "Taloc":
+            target = await act('target.name("Taloc")')
+        if (target or {}).get("name") != "Taloc":
+            if selected:
+                await asyncio.sleep(.25)
+                continue
+            check_floor(await act("move.forward(0.35)"))
+            continue
+
+        selected = True
+        opening = graphical and not started.is_set()
+        if opening and opening_cast_at is not None and monotonic() - opening_cast_at < 4:
+            await asyncio.sleep(.25)
+            continue
+        if ended.is_set():
+            return
+        # Crackling Jade Lightning can start the pull from the solid approach.
+        # Only the requested melee cast can satisfy the replay gate below.
+        attack = 117952 if opening else spell_id
+        spell = await act(f"spells.info({attack})") if graphical else {}
+        if opening and (spell or {}).get("known") is False:
             await act("move.approach()")
-            if not ended.is_set():
-                await act(f"spells.cast({spell_id})")
+        elif (spell or {}).get("target_in_range") is False:
+            check_floor(await act("move.forward(0.35)"))
         else:
-            await act("move.forward(0.5)")
+            during_pull = started.is_set()
+            cast = await act(f"spells.cast({attack})") or {}
+            if cast.get("confirmed"):
+                if opening:
+                    opening_cast_at = monotonic()
+                elif during_pull:
+                    return  # The replay still has to confirm the cast within the native interval.
+            event = cast.get("event") or {}
+            error = (event.get("data") or {}).get("text")
+            if not error and event.get("type") == "cast_failed":
+                recent = await asyncio.to_thread(player._call, "events.query", {"last": 1, "types": ["action_error"]})
+                if recent and recent[0]["seq"] >= event["seq"]:
+                    error = recent[0].get("data", {}).get("text")
+            if error:
+                error = error.casefold()
+                if "behind" in error or "facing" in error or "front of" in error:
+                    check_floor(await act("move.turn(-0.95)"))
+                elif "range" in error or "too far" in error or "line of sight" in error:
+                    check_floor(await act("move.forward(0.35)"))
         await asyncio.sleep(.25)
 
 
-async def qualify(cfg, output, timeout):
+async def qualify(cfg, output, timeout, trace):
     actor = cfg["player"]
     player = Player(actor["character"], actor["rpc_url"])
     guild, spell = cfg["guild"], cfg.get("spell_id", 100780)
@@ -86,19 +194,23 @@ async def qualify(cfg, output, timeout):
         before = await identity(player)
         if not before.get("session_id") or not before.get("guid"):
             raise ValueError("ordinary player identity lacks a login session or character GUID")
+        if cfg.get("client_sha256") and before.get("client_sha256") != cfg["client_sha256"]:
+            raise ValueError("ordinary player session does not attest the staged Circle client")
         with cfg["realm_log"].open("rb") as observer:
             observer.seek(0, os.SEEK_END)
-            ended = asyncio.Event()
+            started, ended = asyncio.Event(), asyncio.Event()
             def boundary(line):
                 event = json.loads(line[len(MARKER):])
                 if event["boss"] != "taloc":
                     raise ValueError("the first pull did not engage Taloc")
-                if event["state"] != "in_progress":
+                if event["state"] == "in_progress":
+                    started.set()
+                else:
                     ended.set()
             async with asyncio.TaskGroup() as group:
                 pull = group.create_task(bridge.wait_pull(boundary))
                 entry = group.create_task(wait_entry(observer, player.character, deadline))
-                driver = group.create_task(drive(bridge, cfg.get("route", []), spell, entry, ended))
+                driver = group.create_task(drive(bridge, player, before, cfg, entry, started, ended, trace))
                 try:
                     completed = await pull
                 finally:
@@ -106,6 +218,8 @@ async def qualify(cfg, output, timeout):
             terminal = json.loads(completed.realm_lines[-1][len(MARKER):])
             if terminal["instance"] != entry.result():
                 raise ValueError("Taloc was pulled in a different instance from the ordinary character")
+            if terminal["state"] not in ("done", "fail"):
+                raise ValueError("Taloc did not record a native kill or wipe")
             def own_cast(event):
                 data = event.get("data")
                 return (event["type"] == "spell_cast" and isinstance(data, dict)
@@ -131,11 +245,14 @@ async def qualify(cfg, output, timeout):
             current = await identity(player)
             expected = {"character": player.character, "guid": before["guid"], "in_world": True,
                         "build": BUILD, "account_security": 0, "difficulty": 16, "map": 1861}
+            if cfg.get("client_sha256"):
+                expected["client_sha256"] = cfg["client_sha256"]
             if (reentered != entry.result() or not current.get("session_id")
                     or current["session_id"] == before["session_id"]
                     or any(current.get(k) != v for k, v in expected.items())):
                 raise ValueError("reconnect did not return the same ordinary character to its Mythic instance")
         return {"status": "passed", "build": BUILD, "opening_snapshot": cfg["opening_snapshot"],
+                **({"client_sha256": cfg["client_sha256"]} if "client_sha256" in cfg else {}),
                 "character": player.character, "spell_id": spell, "boss": "taloc", "instance": reentered,
                 "outcome": terminal["state"], "replay_id": ref, "events": len(completed.events),
                 "reconnected": True}
@@ -159,10 +276,11 @@ def smoke(manifest=None, timeout=600):
     except FileExistsError as exc:
         raise ValueError("disposable realm already reserved; stage a fresh smoke realm") from exc
     output.mkdir(parents=True)
+    trace = []
 
     async def run():
         async with asyncio.timeout(timeout):
-            return await qualify(cfg, output, timeout)
+            return await qualify(cfg, output, timeout, trace)
     try:
         report = asyncio.run(run())
     except BaseException as exc:
@@ -170,10 +288,11 @@ def smoke(manifest=None, timeout=600):
         while isinstance(leaf, BaseExceptionGroup) and leaf.exceptions:
             leaf = leaf.exceptions[0]
         report = {"status": "failed", "error": f"{type(leaf).__name__}: {leaf}"}
-        (output / "result.json").write_text(json.dumps(report), encoding="utf-8")
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise
         raise RuntimeError(f"Taloc smoke failed; see {output / 'result.json'} ({report['error']})") from exc
-    report["directory"] = str(output)
-    (output / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    finally:
+        (output / "approach.jsonl").write_text("".join(json.dumps(row) + "\n" for row in trace), encoding="utf-8")
+        report["directory"] = str(output)
+        (output / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report

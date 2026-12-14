@@ -4,7 +4,8 @@ local W, H = 192, 32
 local panel = CreateFrame("Frame", nil, UIParent)
 panel:SetFrameStrata("TOOLTIP")
 local function layout()
-    panel:SetScale(1 / UIParent:GetEffectiveScale())
+    local _, physicalHeight = GetPhysicalScreenSize()
+    panel:SetScale(768 / (physicalHeight * UIParent:GetEffectiveScale()))
     panel:ClearAllPoints()
     panel:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, 0)
     panel:SetSize(W * 2, H * 2)
@@ -41,8 +42,8 @@ local function json(x)
     return "{" .. table.concat(entries, ",") .. "}"
 end
 
-local sid, head, tail, queue = "", 1, 0, {}
-local screenReady = false
+local sid, head, tail, oldest, queue = "", 1, 0, 1, {}
+local screenReady, loading = false, false
 local serverSecond, tickAtSecond, calibrated
 local function unixMS()
     local sec, tick = GetServerTime(), GetTime()
@@ -58,9 +59,10 @@ local function add(kind, data)
     local entry = json({unixMS(),kind,data})
     if #entry > 1740 then entry=json({unixMS(),"overflow",{reason="one observation exceeded display capacity"}}) end
     queue[tail] = entry
-    if tail-head > 8192 then
-        queue[head] = nil
-        head = head + 1
+    if tail-oldest >= 8192 then
+        queue[oldest] = nil
+        oldest = oldest + 1
+        if head < oldest then head = oldest end
     end
 end
 local function render()
@@ -73,7 +75,6 @@ local function render()
         local entry = queue[head]
         entries[#entries+1] = entry
         entryBytes = entryBytes + #entry + 1
-        queue[head] = nil
         head = head + 1
     end
     local body = "["..json(sid)..","..first..",["..table.concat(entries,",").."]]"
@@ -120,13 +121,15 @@ local function state()
     local inside=IsInInstance()
     local pos = nil
     if x and y and (x~=0 or y~=0) then pos = {x=x, y=y, z=z} end
+    local platesOK, visibleUnits = pcall(plates, 4)
     return {name=UnitName("player"), guid=UnitGUID("player"), build=tonumber(clientBuild),
         map=(inside or not map or map==0) and instanceMap or map, position=pos,
+        sample_ms=math.floor(GetTime()*1000),
         difficulty=inside and difficulty or GetRaidDifficultyID(),
         health=UnitHealth("player"), max_health=UnitHealthMax("player"), power=UnitPower("player"),
         alive=not UnitIsDeadOrGhost("player"), in_combat=UnitAffectingCombat("player") and true or false,
         moving=GetUnitSpeed("player")>0, facing=GetPlayerFacing(), casting=UnitCastingInfo("player"),
-        target=unit("target"), units=plates(4), targeting=SpellIsTargeting() and true or false,
+        target=unit("target"), units=platesOK and visibleUnits or {}, targeting=SpellIsTargeting() and true or false,
         viewport={math.floor(UIParent:GetWidth()*UIParent:GetEffectiveScale()+0.5),
             math.floor(UIParent:GetHeight()*UIParent:GetEffectiveScale()+0.5)},
         popup=StaticPopup1 and StaticPopup1:IsShown() and StaticPopup1.which or nil,
@@ -139,6 +142,10 @@ SlashCmdList.ULDIRPLAYER = function(line)
     if not id or #id>48 then return end
     local result
     if op=="ready" then screenReady=true; return
+    elseif op=="replay" and id=="0" then
+        local first=arg:match("^%d+$") and tonumber(arg)
+        if screenReady and first and first>=oldest and first<head then head=first end
+        return
     elseif op=="barrier" then result={calibrated=calibrated and true or false}
     elseif op=="extra" then
         result={available=false}
@@ -153,6 +160,10 @@ SlashCmdList.ULDIRPLAYER = function(line)
             local start,duration=GetSpellCooldown(spell)
             result={name=name,known=IsPlayerSpell(spell) or IsSpellKnown(spell),cast_ms=cast,
                 min_range=min,max_range=max,cooldown=math.max(0,(start or 0)+(duration or 0)-GetTime())}
+            if name and UnitExists("target") then
+                local rangeOK, inRange = pcall(IsSpellInRange, name, "target")
+                if rangeOK and inRange ~= nil then result.target_in_range = inRange == 1 end
+            end
         end
     elseif op=="book" then
         local page = tonumber(arg)
@@ -208,6 +219,7 @@ end
 
 local events={PLAYER_LOGIN=true, PLAYER_ENTERING_WORLD=true, PLAYER_TARGET_CHANGED=true,
     UI_SCALE_CHANGED=true, DISPLAY_SIZE_CHANGED=true, COMBAT_LOG_EVENT_UNFILTERED=true,
+    LOADING_SCREEN_ENABLED=true, LOADING_SCREEN_DISABLED=true,
     CHAT_MSG_RAID=true, CHAT_MSG_RAID_LEADER=true, CHAT_MSG_PARTY=true,
     CHAT_MSG_PARTY_LEADER=true, CHAT_MSG_WHISPER=true, CHAT_MSG_WHISPER_INFORM=true, CHAT_MSG_RAID_BOSS_EMOTE=true,
     ENCOUNTER_START=true, ENCOUNTER_END=true, UI_ERROR_MESSAGE=true, PLAYER_DEAD=true, UNIT_SPELLCAST_SUCCEEDED=true}
@@ -220,6 +232,8 @@ panel:SetScript("OnEvent",function(_,e,...)
         sid=("%s-%s-%d-%d"):format(UnitGUID("player") or "player", GetServerTime(),math.floor(GetTime()*1000),math.random(1000000))
         if not InCombatLockdown() then SetBinding("F8","INTERACTTARGET") end
         add("_state",state())
+    elseif e=="LOADING_SCREEN_ENABLED" then loading=true
+    elseif e=="LOADING_SCREEN_DISABLED" then loading=false; layout()
     elseif e=="UI_SCALE_CHANGED" or e=="DISPLAY_SIZE_CHANGED" then layout()
     elseif e=="COMBAT_LOG_EVENT_UNFILTERED" then
         local _,sub,_,src,sname,_,_,dst,dname,_,_,a,b,_,d=CombatLogGetCurrentEventInfo()
@@ -245,6 +259,7 @@ end)
 local lastState,lastDraw,lastMove,previous=0,0,0,nil
 panel:SetScript("OnUpdate",function()
     unixMS() -- calibrate the server-second boundary even if the player is idle
+    if loading then return end
     local clock=GetTime()
     if clock-lastState>=0.30 then
         lastState=clock

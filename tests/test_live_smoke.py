@@ -19,6 +19,11 @@ class LiveSmokeContract(unittest.TestCase):
         self.log.touch()
         self.map = 1642
         self.session = "login-1"
+        self.graphical = False
+        self.floor = 1120.95
+        self.frames = 0
+        self.approach = []
+        self.started = False
         self.terminal = False
         self.identity_guid = "Player-1-42"
         self.spell_source = self.identity_guid
@@ -61,20 +66,33 @@ class LiveSmokeContract(unittest.TestCase):
         if method == "race.identity":
             return dict(build=35662, opening_snapshot=self.fixture["opening_snapshot"], character="Justwaitm",
                         session_id=self.session, guid=self.identity_guid, guild="smoke", in_world=True,
-                        at_entrance=self.map == 1642, map=self.map, difficulty=16, account_security=0)
+                        at_entrance=self.map == 1642, map=self.map, difficulty=16, account_security=0,
+                        sdk="uldir-bfa-v1" if self.graphical else None)
         if method == "race.reconnect":
             self.session = "login-2"
             self.emit("ULDIR_PLAYER", character="Justwaitm", instance=self.instance_after)
             return {}
         if method == "script.eval":
             code = params["code"]
-            if "move.forward" in code and self.map == 1642:
-                self.map = 1861
-                self.emit("ULDIR_PLAYER", character="Justwaitm", instance=7)
+            if "me.state" in code:
+                self.frames += 1
+                return {"result": {"map": self.map, "difficulty": 16, "alive": True,
+                                   "sample_ms": self.frames * 300, "position": {"z": self.floor}}}
+            if "move.forward" in code:
+                if self.map == 1642:
+                    self.map = 1861
+                    self.emit("ULDIR_PLAYER", character="Justwaitm", instance=7)
+                else:
+                    self.approach.append(self.frames)
+                return {"result": {"map": self.map, "observed_displacement": True, "position": {"z": self.floor}}}
             if "target.name" in code:
                 return {"result": {"name": "Taloc"}}
-            if "spells.cast" in code and not self.terminal:
+            if "spells.cast" in code and not self.started:
+                self.started = True
                 self.emit("ULDIR_EVENT", v=1, tick_ms=1000, unix_ms=1000, instance=7, boss="taloc", state="in_progress")
+            if code == "return spells.cast(117952)":
+                return {"result": {"confirmed": True}}
+            if code == "return spells.cast(100780)" and not self.terminal:
                 self.emit("ULDIR_EVENT", v=1, tick_ms=2000, unix_ms=2000, instance=7, boss="taloc", state="fail")
                 self.terminal = True
             return {"result": {}}
@@ -113,3 +131,23 @@ class LiveSmokeContract(unittest.TestCase):
         self.instance_after = 9
         with self.assertRaisesRegex(RuntimeError, "same ordinary character"):
             smoke(self.manifest, timeout=10)
+
+    def run_graphical_smoke(self):
+        self.graphical = True
+        self.fixture["entry_position"] = [-349.704, -255.621, 1120.95]
+        self.fixture["route"] = [{"action": "forward", "seconds": 0.25}]
+        self.manifest.write_text(json.dumps(self.fixture))
+        return smoke(self.manifest, timeout=10)
+
+    def test_graphical_approach_waits_for_fresh_frames_after_the_portal(self):
+        result = self.run_graphical_smoke()
+        self.assertEqual(self.approach, [2])
+        commands = (Path(result["directory"]) / "approach.jsonl").read_text()
+        self.assertIn("spells.cast(117952)", commands)
+        self.assertIn("spells.cast(100780)", commands)
+
+    def test_graphical_approach_rejects_a_fall_before_the_pull(self):
+        self.floor -= 20
+        with self.assertRaisesRegex(RuntimeError, "fell below the Taloc approach floor"):
+            self.run_graphical_smoke()
+        self.assertFalse(self.started)

@@ -43,6 +43,7 @@ class Seat:
             "guid": state["guid"],
             "sdk": "uldir-bfa-v1",
             "build": state["build"],
+            "client_sha256": os.getenv("ULDIR_CLIENT_SHA256"),
             "map": state["map"],
             "difficulty": state["difficulty"],
             "at_entrance": at_entrance,
@@ -133,13 +134,34 @@ def server(address, seat):
 
 
 def monitor(display, observations, stopped):
-    next_ready = 0.0
+    next_ready = next_replay = replay_deadline = 0.0
+    pending = None
     try:
         for frame in display.frames():
             if stopped.is_set():
                 return
+            with observations.changed:
+                status = (observations.session, observations.ordinal + 1)
+                reconnecting = observations.reconnecting
+            now = time.monotonic()
+            if reconnecting and frame[0] == status[0]:
+                continue
+            if pending and frame[0] != pending[0]:
+                pending = None
+            if pending and now >= replay_deadline:
+                raise Unavailable("missing player display frame; replay cannot be verified")
+            if frame[0] == status[0] and type(frame[1]) is int and frame[1] > status[1]:
+                if pending != status:
+                    pending = status
+                    next_replay, replay_deadline = 0.0, now + 18
+                if now >= next_replay:
+                    display.command(f"/ubq 0 replay {status[1]}")
+                    next_replay = time.monotonic() + 2
+                continue
             observations.accept(frame)
-            if frame[1] == 1 and time.monotonic() >= next_ready:
+            if pending and observations.ordinal >= pending[1]:
+                pending = None
+            if frame[1] == 1 and now >= next_ready:
                 display.command("/ubq 0 ready")
                 next_ready = time.monotonic() + 1
     except Exception as exc:
@@ -155,6 +177,8 @@ class Client:
 
     def login(self, previous=None):
         with self.lock:
+            cold_start = self.process is None
+            login_timeout = int(os.environ.get("ULDIR_STARTUP_LOGIN_TIMEOUT", "600")) if cold_start else 180
             previous = previous or self.obs.session
             if self.process is not None and self.process.poll() is None:
                 # The seat owns its private Wine prefix. Close its client and wait until it exits.
@@ -167,8 +191,10 @@ class Client:
             self.process = subprocess.Popen(
                 ["wine", str(self.exe), "-windowed", "-d3d11"], cwd=self.exe.parent
             )
-            subprocess.run(["/opt/uldir/login"], check=True, timeout=180)
-            self.obs.wait(lambda: self.obs.session != previous and self.obs.state.get("calibrated"), 45)
+            login_env = {**os.environ, "ULDIR_LOGIN_SECONDS": str(login_timeout)}
+            subprocess.run(["/opt/uldir/login"], check=True, timeout=login_timeout + 5, env=login_env)
+            self.obs.wait(lambda: self.obs.session != previous and self.obs.state.get("calibrated"),
+                          180 if cold_start else 45)
 
 
 def main():

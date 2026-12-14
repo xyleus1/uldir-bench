@@ -12,9 +12,11 @@
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "WorldSession.h"
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <map>
 #include <stdexcept>
@@ -24,6 +26,15 @@ void require(bool condition, char const* error)
 {
     if (!condition)
         throw std::runtime_error(error);
+}
+
+template <typename Database, typename Transaction>
+void commit_opening(Database& database, Transaction transaction)
+{
+    auto result = database.AsyncCommitTransaction(std::move(transaction));
+    require(result.m_future.wait_for(std::chrono::seconds(30)) == std::future_status::ready,
+        "opening database transaction timed out");
+    require(result.m_future.get(), "opening database transaction failed");
 }
 
 void equip(Player& player, std::istream& input)
@@ -143,8 +154,8 @@ void stage(std::istream& input, std::ostream& receipt)
         auto login = LoginDatabase.BeginTransaction();
         auto chars = CharacterDatabase.BeginTransaction();
         player->SaveToDB(login, chars, true);
-        LoginDatabase.DirectCommitTransaction(login);
-        CharacterDatabase.DirectCommitTransaction(chars);
+        commit_opening(LoginDatabase, std::move(login));
+        commit_opening(CharacterDatabase, std::move(chars));
         receipt << player->GetGUID().GetCounter() << ' ' << account << ' ' << name << '\n';
     }
 }

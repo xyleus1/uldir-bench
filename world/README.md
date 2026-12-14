@@ -4,7 +4,7 @@ Use an x86-64 Ubuntu game host with Docker. The clients run in Wine with one vir
 
 ## First pull
 
-Run from the repository checkout. Mount an English Windows WoW 8.3.7 installation with its active build-35662 record in `.build.info`, its complete `Data` folder and `Wow.exe`. The process needs a game client capable of signing in to the research realm through the ordinary login screen. The account and password are generated on the host. A private S3 client prefix also works with the AWS CLI and an instance role that can read it. The client and extracted data stay on the host.
+Run from the repository checkout. Use a private working copy of the approved English WoW Circle `8.3.7.35662` installation with its active record in `.build.info`, complete CASC `Data` folder and `Wow.exe`. Staging and the player launcher verify executable SHA-256 `dd71efe012c5832e358942a421e4d8721790fab2b4ba82d0085e6a961be761ee`. The client directory mounts read-only with a writable submount for the working `Data` folder. Keep a private snapshot of the source before first launch. Each seat has its own Wine prefix and game settings. A private S3 client prefix also works with the AWS CLI and an instance role that can read it. The client and extracted data stay on the host.
 
 ```sh
 git clone https://github.com/xyleus1/uldir-bench.git
@@ -28,6 +28,28 @@ The pinned BF16 checkpoint contains 4.89 TB of weights before runtime memory. Th
 
 To use an existing private service, export `ULDIR_INFERENCE_URL=http://<head>:8000/v1`. The vLLM server must load this checkout's `uldir.vllm_identity.policy_identity` middleware. If the endpoint needs a bearer token, export `ULDIR_INFERENCE_API_KEY` on the launcher and environment worker. To start vLLM on an allocated cluster, set `ULDIR_INFERENCE_CLUSTER` to a private inventory JSON file. Supply one entry per host in rank order, with rank zero first. For example, one entry in the `nodes` array is `{"context":"gpu01","address":"10.0.1.11","cache":"/mnt/hf"}`. Each context names a working Docker context on the game host. Give every rank an absolute model cache path and access to the pinned weights. Restrict rank traffic to the private cluster network. The launcher discovers GPU counts and configures the commands for each node.
 
+### Prepare the Ohio checkpoint and inference service
+
+On a CPU transfer worker in Ohio, use Python 3.11 or newer, curl, and a recent AWS CLI v2. Point `--s3` at a private encrypted bucket and a dedicated prefix. The instance role needs bucket location and prefix listing, plus object access under the destination. Provide at least 32 GiB of spool space for every worker, plus filesystem headroom. The command resumes interrupted downloads, skips verified uploads, and publishes `manifest.json` at the revision prefix after every file has been checked.
+
+```sh
+python3 -m uldir.checkpoint stage --s3 s3://<private-bucket>/uldir/checkpoints \
+  --work-dir /mnt/uldir/model-transfer --workers 8
+```
+
+Use the emitted revision prefix for an FSx for Lustre data repository association mounted at `/mnt/hf`. Give FSx read access to the S3 data and its encryption key if applicable. Import file metadata before running cache verification from a CPU client. Verification reads and checks every byte, which hydrates the files before GPU startup.
+
+```sh
+python3 -m uldir.checkpoint verify-cache --cache /mnt/hf --workers 8
+```
+
+Mount the verified cache on every GPU node at the inventory's `cache` path and set `"offline_cache": true` in the inventory. For an EFA cluster, include each node's EFA user-verbs device paths in `"efa_devices"`, for example `["/dev/infiniband/uverbs0"]`. The launcher uses the pinned EFA build of vLLM 0.34.0 for those nodes, runs a GPU collective across the hosts, and checks that NCCL used Libfabric with the EFA provider. Each offline rank checks the cache receipt before model startup. Supply the inventory and run the checks from the game worker on the private network.
+
+```sh
+python -m uldir.inference start --receipt outputs/inference-start.json
+python -m uldir.inference check --sessions 40 --receipt outputs/inference-load.json
+```
+
 ```sh
 scale=test
 python -m uldir stage --scale "$scale"
@@ -35,6 +57,8 @@ python -m uldir run --scale "$scale"
 ```
 
 This starts forty game clients in two guilds. Staging checks the loaded weights and tokenizer revisions, precision, context window, adapter identity and tool calling. Each character has a private writable client profile and a loopback player RPC. Each guild has its own realm, login service, MySQL data and judge log. All twenty seats log in outside the portal before the race begins. The recorder waits for a timestamped barrier from every active player before publishing a completed pull. For a Prime training allocation, use `stage --scale test --realms-only`. Prime starts its own rollout workers.
+
+To stage the CPU-only pilot while inference is still being prepared, use a fresh `ULDIR_ALLOCATION` with `python -m uldir stage --mode test --agents 40 --realms-only`. This stages the two race realms. Before publishing `realms.json`, staging verifies both native journals and checks both guilds' live opening identities concurrently. The manifest records the Circle executable digest and the time of the opening checks. Use a separate disposable allocation for the Taloc smoke.
 
 ```sh
 python -m uldir report outputs/races/<race_id>

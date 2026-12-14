@@ -51,6 +51,24 @@ def screen():
     return list(csv.DictReader(io.StringIO(ocr.stdout.decode()), delimiter="\t"))
 
 
+def circle_password():
+    # The Circle login labels need the center region of the private display enlarged.
+    capture = subprocess.run(["import", "-window", "root", "png:-"],
+                             capture_output=True, check=True, timeout=10)
+    crop = subprocess.run(["convert", "png:-", "-crop", "500x360+260+240", "-resize", "200%",
+                           "-colorspace", "gray", "-contrast-stretch", "3%x8%", "png:-"],
+                          input=capture.stdout, capture_output=True, check=True, timeout=10)
+    ocr = subprocess.run(["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "11", "tsv"],
+                         input=crop.stdout, capture_output=True, check=True, timeout=15)
+    rows = list(csv.DictReader(io.StringIO(ocr.stdout.decode()), delimiter="\t"))
+    label = locate(rows, "Password")
+    if label and locate(rows, "Login"):
+        x, y = 260 + label[0] // 2, 240 + label[1] // 2 + 22
+        if 450 < x < 600 and 445 < y < 500:
+            return x, y
+    return None
+
+
 def input_command(*args, data=None):
     subprocess.run(["xdotool", *map(str, args)], input=data, check=True, timeout=15)
 
@@ -86,19 +104,25 @@ def login(credentials, timeout=180):
             if credentials.get("sole_character") is True:
                 click(enter)
                 return
-        elif not submitted and locate(rows, "Password"):
-            # Fresh seat prefixes use the enUS login form with username first.
-            # WoW initially focuses the account box; Tab selects the password box.
-            account_box = next((m for label in ("E-mail", "Account Name", "Email or Phone", "Email Address")
-                                if (m := locate(rows, label))), None)
+        elif not submitted:
+            account_box = None
+            if locate(rows, "Password"):
+                account_box = next((m for label in ("E-mail", "Account Name", "Email or Phone", "Email Address")
+                                    if (m := locate(rows, label))), None)
             if account_box:
                 x, y = account_box
                 click((x, y + 20))
-                overwrite(account)
-                input_command("key", "Tab")
-                overwrite(password)
-                input_command("key", "Return")
-                submitted = True
+            elif password_field := circle_password():
+                click(password_field)
+                input_command("key", "shift+Tab")
+            else:
+                time.sleep(1)
+                continue
+            overwrite(account)
+            input_command("key", "Tab")
+            overwrite(password)
+            input_command("key", "Return")
+            submitted = True
         time.sleep(1)
     raise RuntimeError("ordinary login did not reach the named character on the English character-select screen")
 
@@ -108,7 +132,7 @@ def main():
         sys.exit("the login helper needs the seat's private X display")
     with Path(os.environ["ULDIR_LOGIN_FILE"]).open(encoding="utf-8") as f:
         credentials = json.load(f)
-    login(credentials)
+    login(credentials, timeout=int(os.environ.get("ULDIR_LOGIN_SECONDS", "180")))
 
 
 if __name__ == "__main__":

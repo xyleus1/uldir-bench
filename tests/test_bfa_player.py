@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import os
@@ -8,9 +9,10 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import Mock, patch
 from urllib.request import Request, urlopen
 
-from bfa_player.daemon import Seat, server
+from bfa_player.daemon import Seat, monitor, server
 from bfa_player.display import Display, read_frame
 from bfa_player.launch import prepare
 from bfa_player.observations import Observations, Unavailable
@@ -86,8 +88,18 @@ class PlayerTests(unittest.TestCase):
         with self.assertRaisesRegex(Unavailable, "unexpected"):
             self.obs.accept(["two", 1, [[112, "damage", {}]]])
         self.obs.reconnecting = True
+        self.obs.accept(["one", 3, [[112, "damage", {"stale": True}]]])
         self.obs.accept(["two", 1, [[112, "damage", {}], [114, "_state", STATE]]])
         self.assertEqual(self.obs.query(0, 50, 1), [dict(seq=2, t=112, type="damage", data={})])
+
+    def test_monitor_recovers_gap_without_losing_or_duplicating_events(self):
+        display = Mock()
+        damage = ["one", 4, [[113, "damage", {"hit": 2}]]]
+        display.frames.return_value = iter([damage, ["one", 3, [[112, "damage", {"hit": 1}]]], damage, damage])
+        monitor(display, self.obs, threading.Event())
+        display.command.assert_called_once_with("/ubq 0 replay 3")
+        events = self.obs.query(1, 10, None)
+        self.assertEqual([row["data"]["hit"] for row in events], [1, 2])
 
     def test_rpc(self):
         conf = dict(
@@ -145,15 +157,21 @@ class PlayerTests(unittest.TestCase):
         retail = root / "original/_retail_"
         retail.mkdir(parents=True)
         (retail / "Wow.exe").write_bytes(b"MZ")
-        (retail.parent / "Data").mkdir()
+        archive = retail.parent / "Data/data/data.000"
+        archive.parent.mkdir(parents=True)
+        archive.touch()
+        (retail.parent / ".build.info").write_text("Version!STRING:0|Active!DEC:1\n8.3.7.35662|1\n")
         (retail / "WTF").mkdir()
         (retail / "WTF/Config.wtf").write_text("private existing user settings")
         addon = ROOT / "bfa_player/UldirPlayer"
-        exe = prepare(retail.parent, root / "seat", addon, "127.0.0.1")
+        with self.assertRaisesRegex(ValueError, "WoW Circle SHA-256"):
+            prepare(retail.parent, root / "seat", addon, "127.0.0.1")
+        with patch("bfa_player.client.CIRCLE_SHA256", hashlib.sha256(b"MZ").hexdigest()):
+            exe = prepare(retail.parent, root / "seat", addon, "127.0.0.1")
+            self.assertEqual(prepare(retail.parent, root / "seat", addon, "127.0.0.1"), exe)
         self.assertTrue(exe.is_symlink())
         self.assertTrue((exe.parent.parent / "Data").is_symlink())
         self.assertTrue((exe.parent / "Interface/AddOns/UldirPlayer/player.lua").is_file())
-        self.assertEqual(prepare(retail.parent, root / "seat", addon, "127.0.0.1"), exe)
         self.assertIn('SET portal "127.0.0.1"', (exe.parent / "WTF/Config.wtf").read_text())
         self.assertEqual((retail / "WTF/Config.wtf").read_text(), "private existing user settings")
 
@@ -171,6 +189,7 @@ class AddonTests(unittest.TestCase):
             function GetTime() return clock end
             function GetServerTime() return second end
             function GetBuildInfo() return "8.3.7","35662" end
+            function GetPhysicalScreenSize() return 1024,768 end
             function GetInstanceInfo() return "", "", 0, "", nil,nil,nil,1642 end
             function UnitPosition() return 12,13,0,1642 end
             function IsInInstance() return false end
