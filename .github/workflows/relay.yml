@@ -61,6 +61,7 @@ jobs:
               src/server/game/CMakeFiles/game.dir/Instances/InstanceScript.cpp.o \
               src/server/game/CMakeFiles/game.dir/Grids/ObjectGridLoader.cpp.o \
               src/server/game/CMakeFiles/game.dir/Entities/GameObject/GameObject.cpp.o \
+              src/server/game/CMakeFiles/game.dir/Entities/Item/Item.cpp.o \
               src/server/game/CMakeFiles/game.dir/Entities/Object/Updates/UpdateFields.cpp.o
           '
   leeroy:

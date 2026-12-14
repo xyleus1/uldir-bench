@@ -811,3 +811,16 @@ diff --git a/src/server/scripts/Zandalar/Uldir/boss_taloc.cpp b/src/server/scrip
      }
  
  private:
+diff --git a/src/server/game/Entities/Item/Item.cpp b/src/server/game/Entities/Item/Item.cpp
+--- a/src/server/game/Entities/Item/Item.cpp
++++ b/src/server/game/Entities/Item/Item.cpp
+@@ -1359,7 +1359,8 @@
+         return;
+ 
+     Player* owner = GetOwner();
+-    if (slot < MAX_INSPECTED_ENCHANTMENT_SLOT)
++    // Opening items can be prepared before their owner has a connected session.
++    if (owner && owner->GetSession() && slot < MAX_INSPECTED_ENCHANTMENT_SLOT)
+     {
+         if (uint32 oldEnchant = GetEnchantmentId(slot))
+             owner->GetSession()->SendEnchantmentLog(GetOwnerGUID(), ObjectGuid::Empty, GetEntry(), oldEnchant);

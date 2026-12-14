@@ -262,15 +262,38 @@ def _allocation(root, core, client, lease, env, roster, template=False):
     return Project(root, core, folder, env), True
 
 
-def _wait_file(path, error_file, timeout=900):
+def _wait_for_opening(project, timeout=900):
+    native = project.folder / "native"
+    receipt, failure = native / "receipt", native / "failure"
+
+    def ready():
+        if failure.is_file():
+            raise RuntimeError(f"{native}: {failure.read_text().strip()}")
+        return receipt.is_file()
+
     until = time.monotonic() + timeout
     while time.monotonic() < until:
-        if error_file.exists():
-            raise RuntimeError(f"{error_file.parent}: {error_file.read_text().strip()}")
-        if path.is_file():
+        if ready():
             return
+        listing = project.run("ps", "--all", "--format", "json", "worldserver",
+                              stdout=subprocess.PIPE, text=True, timeout=15).stdout.strip()
+        try:
+            containers = json.loads(listing or "[]")
+        except json.JSONDecodeError:
+            # Some Compose versions print one JSON object per line.
+            containers = [json.loads(line) for line in listing.splitlines() if line.strip()]
+        if isinstance(containers, dict):
+            containers = [containers]
+        for container in containers:
+            if container.get("Service") == "worldserver" and container.get("State") in ("exited", "dead"):
+                if ready():
+                    return
+                code = container.get("ExitCode", "unavailable")
+                name = container.get("Name", "worldserver")
+                raise RuntimeError(f"{project.name}: native opening {name} exited with code {code} before {receipt}. "
+                                   f"See {project.folder / 'logs'} and Docker logs for {name}.")
         time.sleep(2)
-    raise TimeoutError(f"realm did not produce {path}; inspect its Compose logs")
+    raise TimeoutError(f"realm did not produce {receipt}; inspect its Compose logs")
 
 
 def _taloc(project):
@@ -363,7 +386,7 @@ def _seed_db(project, root, roster, template):
     taloc = _taloc(project)
     project.run("up", "-d", "--no-recreate", "--no-build", "worldserver")
     native = project.folder / "native"
-    _wait_file(native / "receipt", native / "failure")
+    _wait_for_opening(project)
     project.run("stop", "-t", "90", "worldserver")
     lines = (native / "receipt").read_text(encoding="utf-8").splitlines()
     x, y, z, facing = map(float, lines[0].split())

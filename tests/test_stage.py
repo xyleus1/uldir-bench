@@ -157,6 +157,37 @@ class StageTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "refusing to import"):
                 project.import_sql(Path("."))
 
+    def test_native_opening_reports_exit_without_waiting_for_receipt(self):
+        dead = {"Service": "worldserver", "State": "exited", "ExitCode": 139, "Name": "uldir-test-worldserver-1"}
+        other = {"Service": "mysql", "State": "running"}
+        formats = (json.dumps([dead]), json.dumps(dead), "\n".join(map(json.dumps, (other, dead))))
+        with TemporaryDirectory() as tmp, patch.object(stage.time, "sleep", side_effect=AssertionError):
+            folder = Path(tmp)
+            (folder / "native").mkdir()
+            project = Mock(folder=folder)
+            project.name = "uldir-test"
+            for listing in formats:
+                with self.subTest(listing=listing):
+                    project.run.return_value.stdout = listing
+                    with self.assertRaisesRegex(RuntimeError, "worldserver-1 exited with code 139") as caught:
+                        stage._wait_for_opening(project)
+                    self.assertIn(str(folder / "logs"), str(caught.exception))
+                    self.assertEqual(project.run.call_args.args, ("ps", "--all", "--format", "json", "worldserver"))
+
+    def test_native_opening_preserves_native_message_written_during_compose_poll(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "native").mkdir()
+            project = Mock(folder=folder)
+
+            def status(*args, **kwargs):
+                (folder / "native" / "failure").write_text("opening database transaction failed\n")
+                return Mock(stdout='[{"Service":"worldserver","State":"exited","ExitCode":1}]')
+
+            project.run.side_effect = status
+            with self.assertRaisesRegex(RuntimeError, "opening database transaction failed"):
+                stage._wait_for_opening(project)
+
     def test_mythic_taloc_preserves_other_difficulties_and_guards_physical_frame(self):
         source = ("210456400\t14,15,16,17\t-17.5101\t0.185685\t0.136842\t6.28056\t"
                   "-269.164\t-256.042\t1120.57\t3.22886\t-349.704\t-255.621\t1120.95\t357.276\t49103\t90000\t0\t0")
