@@ -60,6 +60,16 @@ This starts forty game clients in two guilds. Staging checks the loaded weights 
 
 To stage the CPU-only pilot while inference is still being prepared, use a fresh `ULDIR_ALLOCATION` with `python -m uldir stage --mode test --agents 40 --realms-only`. This stages the two race realms. Before publishing `realms.json`, staging verifies both native journals and checks both guilds' live opening identities concurrently. The manifest records the Circle executable digest and the time of the opening checks. Use a separate disposable allocation for the Taloc smoke.
 
+Qualify the game host in a disposable allocation before staging the actual pilot. Use a unique `capacity-` name. The command walks all 40 ordinary characters into their respective Mythic instances and exercises movement and observations for 30 minutes near the entrance. It records native map ticks, Docker process identity, and CPU, RAM and disk usage. Inspect the `result.json` and the three JSONL files in the requested output directory. The rehearsal consumes this allocation when game input starts.
+
+```sh
+export ULDIR_ALLOCATION="capacity-$(date -u +%Y%m%dT%H%M%S)"
+python -m uldir stage --mode test --agents 40 --realms-only --capacity-rehearsal
+python -m uldir capacity-rehearsal \
+  --manifest "$ULDIR_PRIVATE/deployments/test/$ULDIR_ALLOCATION/realms.json" \
+  --output-dir "outputs/$ULDIR_ALLOCATION"
+```
+
 ```sh
 python -m uldir report outputs/races/<race_id>
 python -m uldir handoff outputs/races/<race_id>

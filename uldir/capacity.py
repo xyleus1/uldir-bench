@@ -30,7 +30,7 @@ def host_sample():
 
 
 @asynccontextmanager
-async def record_capacity(path):
+async def record_capacity(path, disk_paths=()):
     stopped = asyncio.Event()
 
     async def record():
@@ -38,6 +38,8 @@ async def record_capacity(path):
             previous = None
             while True:
                 row = await asyncio.to_thread(host_sample)
+                if disk_paths:
+                    row["disks"] = {str(path): shutil.disk_usage(path)._asdict() for path in disk_paths}
                 if "cpu_ticks" in row and previous and row["cpu_ticks"] > previous["cpu_ticks"]:
                     ticks = row["cpu_ticks"] - previous["cpu_ticks"]
                     row["cpu_busy_pct"] = round(100 * (1 - (row["cpu_idle_ticks"] - previous["cpu_idle_ticks"]) / ticks), 2)

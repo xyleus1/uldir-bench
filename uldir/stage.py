@@ -550,7 +550,8 @@ def _staging_lock(root):
         yield
 
 
-def stage(scale, *, dry_run=False, smoke_only=False, realms_only=False, guild_count=None, difficulty="mythic"):
+def stage(scale, *, dry_run=False, smoke_only=False, realms_only=False, guild_count=None, difficulty="mythic",
+          capacity_rehearsal=False):
     """Prepare the shared native template and publish a manifest after real player handshakes."""
     import re
     if difficulty != "mythic":
@@ -560,6 +561,9 @@ def stage(scale, *, dry_run=False, smoke_only=False, realms_only=False, guild_co
     allocation = os.environ.get("ULDIR_ALLOCATION", "")
     if allocation and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", allocation)):
         raise ValueError("ULDIR_ALLOCATION must be a short identifier")
+    if capacity_rehearsal and (scale != "test" or count != 2 or not realms_only or smoke_only
+                               or not re.fullmatch(r"capacity-[A-Za-z0-9][A-Za-z0-9_-]*", allocation)):
+        raise ValueError("capacity rehearsals require two test guilds, --realms-only and ULDIR_ALLOCATION=capacity-<name>")
     out = root / "deployments" / scale
     if allocation:
         out = out / allocation
@@ -567,6 +571,9 @@ def stage(scale, *, dry_run=False, smoke_only=False, realms_only=False, guild_co
     with_smoke = smoke_only or not realms_only
     plan = {"scale": scale, "difficulty": difficulty, "smoke_seats": int(with_smoke), "guilds": race_guilds,
             "race_seats": race_guilds * len(SEATS), "build": BUILD}
+    purpose = "capacity-rehearsal" if capacity_rehearsal else None
+    if purpose:
+        plan["purpose"] = purpose
     if with_smoke:
         plan["smoke_manifest"] = str(out / "smoke.json")
     if not smoke_only:
@@ -583,6 +590,13 @@ def stage(scale, *, dry_run=False, smoke_only=False, realms_only=False, guild_co
     source = os.environ.get("ULDIR_CLIENT", str(root / "client"))
     with _staging_lock(root):
         from world.database import prepare_base
+        marker = out / ".capacity-rehearsal"
+        if marker.exists() and not purpose:
+            raise ValueError("choose a separate allocation for the actual race")
+        if purpose and not marker.exists():
+            if out.exists() and any(out.iterdir()):
+                raise ValueError("choose an unused allocation for the disposable capacity rehearsal")
+            _write(marker, allocation + "\n")
         client = client_path(root, source)
         _run(["docker", "info"], stdout=subprocess.DEVNULL)
         version = _out(["docker", "compose", "version", "--short"])
@@ -653,7 +667,10 @@ def stage(scale, *, dry_run=False, smoke_only=False, realms_only=False, guild_co
                 _json(manifest, {**previous, "build": BUILD, "opening_snapshot": snapshot, "guilds": fleet})
             else:
                 readiness = _opening_readiness(fleet, snapshot)
-                _json(manifest, {"build": BUILD, "opening_snapshot": snapshot, "client_sha256": CIRCLE_SHA256,
-                                 "guilds": fleet, "opening_readiness": readiness})
+                record = {"build": BUILD, "opening_snapshot": snapshot, "client_sha256": CIRCLE_SHA256,
+                          "guilds": fleet, "opening_readiness": readiness}
+                if purpose:
+                    record.update(purpose=purpose, allocation=allocation, entry_position=fixture["taloc"]["entry_position"])
+                _json(manifest, record)
                 result["verified_race_seats"] = readiness["live_seats"]
         return result

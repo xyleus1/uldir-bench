@@ -326,11 +326,12 @@ def _load_realms(path, guild_count, cfg):
 
 
 @contextmanager
-def lease_realms(source, guild_count):
+def lease_realms(source, guild_count, *, purpose=None):
     """Reserve one fresh realm per guild across workers; played saves are consumed."""
     source = Path(source)
     paths = sorted(source.glob("*.json")) if source.is_dir() else [source]
     manifests = [(path, json.loads(path.read_text(encoding="utf-8"))) for path in paths]
+    manifests = [(path, cfg) for path, cfg in manifests if cfg.get("purpose") == purpose]
     if len({cfg["opening_snapshot"] for _, cfg in manifests}) > 1:
         raise ValueError("all realm pools must be restored from the same opening snapshot")
     for path, cfg in manifests:

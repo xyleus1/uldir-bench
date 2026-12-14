@@ -52,8 +52,16 @@ jobs:
           realm() { docker compose -p uldir-build -f "$RUNNER_TEMP/realm/docker-compose.yml" -f "$PWD/world/compose.yml" --profile tools "$@"; }
           realm build dev-builder
           realm run --no-deps --rm -T dev-builder sh -ec '
-            cmake -S /src -B /build -G Ninja -DSCRIPTS=static -DTOOLS=0 -DWITHOUT_GIT=1 -DNOPCH=1 -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-O0 -g0"
-            ninja -C /build -j2 src/server/scripts/CMakeFiles/scripts.dir/Custom/stage_players.cpp.o src/server/scripts/CMakeFiles/scripts.dir/Zandalar/Uldir/boss_ghuun.cpp.o src/server/scripts/CMakeFiles/scripts.dir/Zandalar/Uldir/instance_uldir.cpp.o src/server/game/CMakeFiles/game.dir/Instances/InstanceScript.cpp.o
+            cmake -S /src -B /build -G Ninja -DSCRIPTS=static -DTOOLS=0 -DWITHOUT_GIT=1 -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-O0 -g0"
+            ninja -C /build -j2 \
+              src/server/scripts/CMakeFiles/scripts.dir/Custom/stage_players.cpp.o \
+              src/server/scripts/CMakeFiles/scripts.dir/Zandalar/Uldir/boss_ghuun.cpp.o \
+              src/server/scripts/CMakeFiles/scripts.dir/Zandalar/Uldir/boss_taloc.cpp.o \
+              src/server/scripts/CMakeFiles/scripts.dir/Zandalar/Uldir/instance_uldir.cpp.o \
+              src/server/game/CMakeFiles/game.dir/Instances/InstanceScript.cpp.o \
+              src/server/game/CMakeFiles/game.dir/Grids/ObjectGridLoader.cpp.o \
+              src/server/game/CMakeFiles/game.dir/Entities/GameObject/GameObject.cpp.o \
+              src/server/game/CMakeFiles/game.dir/Entities/Object/Updates/UpdateFields.cpp.o
           '
   leeroy:
     runs-on: ubuntu-24.04

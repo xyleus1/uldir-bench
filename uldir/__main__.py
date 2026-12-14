@@ -43,9 +43,13 @@ def _parser():
     provision = stage.add_mutually_exclusive_group()
     provision.add_argument("--smoke-only", action="store_true", help="prepare a disposable single-player Taloc check")
     provision.add_argument("--realms-only", action="store_true", help="stage race realms for Prime's own inference workers")
+    stage.add_argument("--capacity-rehearsal", action="store_true", help="mark a disposable CPU-only two-guild allocation")
     smoke = commands.add_parser("smoke", help="verify entry, Taloc, replay and reconnect on the disposable realm")
     smoke.add_argument("--manifest", type=Path, help="dedicated smoke.json from stage --smoke-only")
     smoke.add_argument("--timeout", type=int, default=600, help="seconds allowed for the diagnostic")
+    capacity = commands.add_parser("capacity-rehearsal", help="exercise forty clients and measure the private game host")
+    capacity.add_argument("--manifest", type=Path, required=True, help="realms.json from stage --capacity-rehearsal")
+    capacity.add_argument("--output-dir", type=Path, required=True, help="new directory for the rehearsal evidence")
     run = commands.add_parser("run", help="run a frozen policy in Mythic Uldir")
     _raid_options(run)
     run.add_argument("--forum", choices=("on", "off"), default="on", help="off limits replays to your own guild")
@@ -124,7 +128,7 @@ def main():
             if args.smoke_only and args.agents is not None:
                 raise ValueError("--smoke-only uses one diagnostic player and does not accept --agents")
             result = stage(args.scale, dry_run=args.dry_run, smoke_only=args.smoke_only, realms_only=args.realms_only,
-                           guild_count=guilds, difficulty=args.difficulty)
+                           guild_count=guilds, difficulty=args.difficulty, capacity_rehearsal=args.capacity_rehearsal)
         elif args.command == "benchmark":
             from .benchmark import benchmark
             result = benchmark(args.scale, guild_count=guilds, difficulty=args.difficulty, time_cap_seconds=args.time_cap,
@@ -136,6 +140,9 @@ def main():
         elif args.command == "smoke":
             from .smoke import smoke
             result = smoke(args.manifest, args.timeout)
+        elif args.command == "capacity-rehearsal":
+            from .rehearsal import rehearse
+            result = rehearse(args.manifest, args.output_dir)
         elif args.command == "handoff":
             from .handoff import handoff
             result = handoff(args.directory)
