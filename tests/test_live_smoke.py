@@ -1,4 +1,5 @@
 """Run the live scorer and msgboard against a local, scripted player transport."""
+import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -7,7 +8,8 @@ from threading import Thread
 import unittest
 from unittest.mock import patch
 
-from uldir.smoke import smoke
+from uldir.smoke import drive, smoke
+from wow import RPCError
 
 
 class LiveSmokeContract(unittest.TestCase):
@@ -23,6 +25,7 @@ class LiveSmokeContract(unittest.TestCase):
         self.floor = 1120.95
         self.frames = 0
         self.approach = []
+        self.interactions = 0
         self.started = False
         self.terminal = False
         self.identity_guid = "Player-1-42"
@@ -87,11 +90,14 @@ class LiveSmokeContract(unittest.TestCase):
                 return {"result": {"map": self.map, "observed_displacement": True, "position": {"z": self.floor}}}
             if "target.name" in code:
                 return {"result": {"name": "Taloc"}}
+            if "spells.info" in code:
+                return {"result": {"known": True, "target_in_range": bool(self.interactions)}}
+            if "move.approach" in code:
+                self.interactions += 1
+                return {"result": {"sent": True, "observed_movement": True}}
             if "spells.cast" in code and not self.started:
                 self.started = True
                 self.emit("ULDIR_EVENT", v=1, tick_ms=1000, unix_ms=1000, instance=7, boss="taloc", state="in_progress")
-            if code == "return spells.cast(117952)":
-                return {"result": {"confirmed": True}}
             if code == "return spells.cast(100780)" and not self.terminal:
                 self.emit("ULDIR_EVENT", v=1, tick_ms=2000, unix_ms=2000, instance=7, boss="taloc", state="fail")
                 self.terminal = True
@@ -142,8 +148,10 @@ class LiveSmokeContract(unittest.TestCase):
     def test_graphical_approach_waits_for_fresh_frames_after_the_portal(self):
         result = self.run_graphical_smoke()
         self.assertEqual(self.approach, [2])
+        self.assertEqual(self.interactions, 1)
         commands = (Path(result["directory"]) / "approach.jsonl").read_text()
-        self.assertIn("spells.cast(117952)", commands)
+        self.assertNotIn("spells.cast(117952)", commands)
+        self.assertIn("move.approach()", commands)
         self.assertIn("spells.cast(100780)", commands)
 
     def test_graphical_approach_rejects_a_fall_before_the_pull(self):
@@ -151,3 +159,31 @@ class LiveSmokeContract(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "fell below the Taloc approach floor"):
             self.run_graphical_smoke()
         self.assertFalse(self.started)
+
+
+class ApproachLockTests(unittest.IsolatedAsyncioTestCase):
+    async def run_conflict(self, record_terminal):
+        entered = asyncio.get_running_loop().create_future()
+        entered.set_result(7)
+        started, ended = asyncio.Event(), asyncio.Event()
+        started.set()
+        actions, trace = [], []
+
+        class Bridge:
+            async def act(self, seat, code):
+                actions.append(code)
+                if record_terminal:
+                    ended.set()
+                raise RPCError("busy", code=-32050, detail="another operation has control of this seat")
+
+        await drive(Bridge(), None, {}, {}, entered, started, ended, trace)
+        return actions, trace
+
+    async def test_lock_at_native_terminal_stops_all_additional_input(self):
+        actions, trace = await self.run_conflict(True)
+        self.assertEqual(actions, ['return target.name("Taloc")'])
+        self.assertEqual(trace[0]["script_errors"], ["another operation has control of this seat"])
+
+    async def test_lock_before_native_terminal_still_fails(self):
+        with self.assertRaises(RPCError):
+            await self.run_conflict(False)

@@ -2,14 +2,14 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from bfa_player.client import CIRCLE_SHA256
 from uldir import rehearsal, stage
 from uldir.realm_bridge import lease_realms
 
 
-class RehearsalTests(unittest.TestCase):
+class RehearsalTests(unittest.IsolatedAsyncioTestCase):
     def test_final_pilot_and_disposable_rehearsal_are_separate(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp) / "capacity-dedicated"
@@ -70,3 +70,20 @@ class RehearsalTests(unittest.TestCase):
         state["position"]["z"] = -10
         with self.assertRaisesRegex(RuntimeError, "left the safe Mythic entrance"):
             rehearsal._direction(state, [0, 0, 0])
+
+    async def test_pacing_alternates_input_under_instance_coordinate_restrictions(self):
+        bridge = Mock(guild="guild-0", players=[Mock(character="seat")])
+        bridge.observe = AsyncMock(return_value={"state": {"map": 1861, "difficulty": 16, "alive": True}})
+        result = {"map": 1861, "difficulty": 16, "alive": True, "position": None, "observed_displacement": False,
+                  "observed_movement": True, "estimated_travel_yards": 1.4}
+        with patch.object(rehearsal, "_action", return_value=result) as action:
+            first = await rehearsal._pace(bridge, 0, [0, 0, 1120], 0, 0)
+            second = await rehearsal._pace(bridge, 0, [0, 0, 1120], 1, first["estimated_directional_offset_yards"])
+        self.assertEqual([call.args[-1] for call in action.call_args_list], ["move.forward(0.200)", "move.backward(0.311)"])
+        self.assertEqual(second["estimated_directional_offset_yards"], 0)
+        self.assertEqual(first["method"], "client_speed")
+        self.assertIsNone(first["position"])
+        result["estimated_travel_yards"] = 8
+        with patch.object(rehearsal, "_action", return_value=result):
+            with self.assertRaisesRegex(RuntimeError, "estimated directional drift"):
+                await rehearsal._pace(bridge, 0, [0, 0, 1120], 0, 0)

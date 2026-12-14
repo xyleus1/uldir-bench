@@ -64,15 +64,20 @@ async def drive(bridge, player, before, cfg, entered, started, ended, trace):
     spell_id = cfg.get("spell_id", 100780)
 
     async def act(code):
+        if ended.is_set():
+            return None
         try:
             response = await bridge.act(0, "return " + code)
         except RPCError as error:
-            if error.code != -32050 or error.detail != "no fresh in-world player observation":
+            freshness = error.detail == "no fresh in-world player observation"
+            terminal_conflict = ended.is_set() and error.detail == "another operation has control of this seat"
+            if error.code != -32050 or not (freshness or terminal_conflict):
                 raise
             response = {"script_errors": [error.detail]}
         if isinstance(response, dict):
             trace.append({"action": code, **response})
-            return response.get("result")
+            if not ended.is_set():
+                return response.get("result")
         return None
 
     def check_floor(state):
@@ -113,6 +118,8 @@ async def drive(bridge, player, before, cfg, entered, started, ended, trace):
             if monotonic() >= ready_by:
                 raise TimeoutError("two fresh player observations did not arrive after the Mythic portal")
             await asyncio.sleep(.25)
+        if ended.is_set():
+            return
         current = await identity(player)
         if any(current.get(key) != before[key] for key in ("guid", "session_id")):
             raise ValueError("the ordinary character session changed during the Taloc approach")
@@ -121,12 +128,23 @@ async def drive(bridge, player, before, cfg, entered, started, ended, trace):
         if ended.is_set():
             return
         movement = await act(f"move.{step['action']}({step['seconds']})")
+        if ended.is_set():
+            return
         check_floor(movement)
         if graphical and not movement:
             raise RuntimeError("no player-visible reply to the staged Taloc approach input")
 
     selected = False
-    opening_cast_at = None
+    search_steps = 0
+    last_approach = None
+
+    async def approach(state):
+        nonlocal last_approach
+        if state.get("moving") or (last_approach is not None and monotonic() - last_approach < 1.25):
+            return
+        last_approach = monotonic()
+        await act("move.approach()")
+
     while not ended.is_set():
         state = await act("me.state()") if graphical else {}
         if graphical and not state:
@@ -142,35 +160,29 @@ async def drive(bridge, player, before, cfg, entered, started, ended, trace):
             if selected:
                 await asyncio.sleep(.25)
                 continue
+            if search_steps >= 6:
+                raise RuntimeError("Taloc could not be targeted from the staged approach")
+            search_steps += 1
             check_floor(await act("move.forward(0.35)"))
             continue
 
         selected = True
-        opening = graphical and not started.is_set()
-        if opening and opening_cast_at is not None and monotonic() - opening_cast_at < 4:
-            await asyncio.sleep(.25)
-            continue
-        if ended.is_set():
-            return
-        # Crackling Jade Lightning can start the pull from the solid approach.
-        # Only the requested melee cast can satisfy the replay gate below.
-        attack = 117952 if opening else spell_id
-        spell = await act(f"spells.info({attack})") if graphical else {}
-        if opening and (spell or {}).get("known") is False:
-            await act("move.approach()")
-        elif (spell or {}).get("target_in_range") is False:
-            check_floor(await act("move.forward(0.35)"))
+        spell = await act(f"spells.info({spell_id})") if graphical else {}
+        if (spell or {}).get("known") is False:
+            raise RuntimeError("ordinary player does not know the configured Taloc attack")
+        in_range = (spell or {}).get("target_in_range")
+        if in_range is False or (graphical and in_range is None and last_approach is None):
+            # Let the game's own Interact With Target steer and close the distance.
+            # Once selected, a fixed forward key could walk away from a moving boss.
+            await approach(state)
         else:
             during_pull = started.is_set()
-            cast = await act(f"spells.cast({attack})") or {}
-            if cast.get("confirmed"):
-                if opening:
-                    opening_cast_at = monotonic()
-                elif during_pull:
-                    return  # The replay still has to confirm the cast within the native interval.
+            cast = await act(f"spells.cast({spell_id})") or {}
+            if during_pull and cast.get("confirmed"):
+                return  # The replay still has to confirm the cast within the native interval.
             event = cast.get("event") or {}
             error = (event.get("data") or {}).get("text")
-            if not error and event.get("type") == "cast_failed":
+            if not ended.is_set() and not error and event.get("type") == "cast_failed":
                 recent = await asyncio.to_thread(player._call, "events.query", {"last": 1, "types": ["action_error"]})
                 if recent and recent[0]["seq"] >= event["seq"]:
                     error = recent[0].get("data", {}).get("text")
@@ -179,7 +191,7 @@ async def drive(bridge, player, before, cfg, entered, started, ended, trace):
                 if "behind" in error or "facing" in error or "front of" in error:
                     check_floor(await act("move.turn(-0.95)"))
                 elif "range" in error or "too far" in error or "line of sight" in error:
-                    check_floor(await act("move.forward(0.35)"))
+                    await approach(state)
         await asyncio.sleep(.25)
 
 

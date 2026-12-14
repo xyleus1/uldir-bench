@@ -101,6 +101,25 @@ class PlayerTests(unittest.TestCase):
         events = self.obs.query(1, 10, None)
         self.assertEqual([row["data"]["hit"] for row in events], [1, 2])
 
+    def test_movement_remains_observable_without_instance_coordinates(self):
+        before = dict(STATE, map=1861, position=None, facing=None, moving=False, movement_starts=3, travel_yards=20)
+        after = dict(before, movement_starts=4, travel_yards=21.4, in_combat=False,
+                     interact_binding="INTERACTTARGET", click_to_move=True)
+        before["in_combat"] = False
+        display = Mock()
+        sdk = PlayerSDK(display, self.obs)
+        with patch.object(self.obs, "current", return_value=before), patch.object(sdk, "request", return_value=[after]):
+            step = sdk.action("move.forward", .2)
+            approach = sdk.interact(before)
+        display.hold.assert_called_once_with("w", .2)
+        display.run.assert_called_once_with("key", "F8")
+        self.assertFalse(step["observed_displacement"])
+        self.assertTrue(step["observed_movement"])
+        self.assertAlmostEqual(step["estimated_travel_yards"], 1.4)
+        self.assertTrue(approach["observed_movement"])
+        self.assertEqual(approach["interact_binding"], "INTERACTTARGET")
+        self.assertTrue(approach["click_to_move"])
+
     def test_rpc(self):
         conf = dict(
             character=STATE["name"],
@@ -173,6 +192,7 @@ class PlayerTests(unittest.TestCase):
         self.assertTrue((exe.parent.parent / "Data").is_symlink())
         self.assertTrue((exe.parent / "Interface/AddOns/UldirPlayer/player.lua").is_file())
         self.assertIn('SET portal "127.0.0.1"', (exe.parent / "WTF/Config.wtf").read_text())
+        self.assertIn('SET playIntroMovie "8"', (exe.parent / "WTF/Config.wtf").read_text())
         self.assertEqual((retail / "WTF/Config.wtf").read_text(), "private existing user settings")
 
 
@@ -202,6 +222,8 @@ class AddonTests(unittest.TestCase):
             function GetUnitSpeed() return 0 end; GetPlayerFacing=GetUnitSpeed
             function UnitCastingInfo() end; function SpellIsTargeting() return false end
             function InCombatLockdown() return false end; function SetBinding() end
+            function GetBindingAction() return "INTERACTTARGET" end
+            C_CVar={GetCVarBool=function() return true end}
             C_NamePlate={GetNamePlates=function() return {} end}
             UIParent={GetEffectiveScale=function() return 1 end,GetWidth=function() return 1024 end,
                 GetHeight=function() return 768 end}

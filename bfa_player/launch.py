@@ -48,6 +48,8 @@ def prepare(source, seat, addon, realm):
         "gxMaximize": "1",
         "gxResolution": "1024x768",
         "gxApi": "D3D11",
+        # Circle records 8 after playing the BfA startup movie on a fresh profile.
+        "playIntroMovie": "8",
         "Sound_EnableAllSound": "0",
         "maxFPS": "30",
         "maxFPSBk": "30",

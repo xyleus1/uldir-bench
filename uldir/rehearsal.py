@@ -109,27 +109,51 @@ async def _enter(bridge, seat, deadline):
 
 
 def _direction(state, entry):
-    position = state.get("position") or {}
-    coords = [position.get(axis) for axis in "xyz"]
-    facing = state.get("facing")
-    if (state.get("map") != INSIDE or state.get("difficulty") != 16 or not state.get("alive")
-            or not _coordinates(coords) or type(facing) not in (int, float) or not math.isfinite(facing)
-            or math.dist(coords, entry) > 12 or abs(coords[2] - entry[2]) > 4):
+    if state.get("map") != INSIDE or state.get("difficulty") != 16 or not state.get("alive"):
         raise RuntimeError("player left the safe Mythic entrance during the capacity workload")
-    dx, dy = coords[0] - entry[0], coords[1] - entry[1]
+    position = state.get("position") or {}
+    x, y, z = (position.get(axis) for axis in "xyz")
+    facing = state.get("facing")
+    has_plane = _coordinates([x, y, 0])
+    has_height = _coordinates([0, 0, z]) and (z != 0 or entry[2] == 0)
+    if ((has_plane and math.hypot(x - entry[0], y - entry[1]) > 12)
+            or (has_height and abs(z - entry[2]) > 4)):
+        raise RuntimeError("player left the safe Mythic entrance during the capacity workload")
+    if not has_plane or not has_height or not _coordinates([0, 0, facing]):
+        return None
+    dx, dy = x - entry[0], y - entry[1]
     projected = dx * math.cos(facing) + dy * math.sin(facing)
     return "forward" if projected < 2 else "backward"
 
 
-async def _pace(bridge, seat, entry):
+async def _pace(bridge, seat, entry, step, offset):
     direction = _direction((await bridge.observe(seat))["state"], entry)
-    moved = await _action(bridge, seat, f"move.{direction}(0.3)")
-    if not moved["observed_displacement"]:
+    use_coordinates = direction is not None
+    hold = 0.3
+    if not use_coordinates:
+        # Raid Lua can omit world coordinates. Alternate short inputs and use
+        # speed samples to trim each following hold toward the starting point.
+        direction = "backward" if step % 2 else "forward"
+        seconds = offset / 4.5 if direction == "backward" else (1.4 - offset) / 7
+        hold = min(0.45, max(0.12, seconds))
+    moved = await _action(bridge, seat, f"move.{direction}({hold:.3f})")
+    if use_coordinates and not moved["observed_displacement"]:
         reverse = "backward" if direction == "forward" else "forward"
-        moved = await _action(bridge, seat, f"move.{reverse}(0.3)")
-    if moved["map"] != INSIDE or not moved["observed_displacement"]:
+        moved = await _action(bridge, seat, f"move.{reverse}(0.300)")
+    verified = moved["observed_displacement"] if use_coordinates else moved.get("observed_movement")
+    if moved["map"] != INSIDE or moved.get("difficulty") != 16 or moved.get("alive") is not True or not verified:
         raise RuntimeError(f"{bridge.guild}/{bridge.players[seat].character}: game did not confirm ordinary movement")
-    return {"guild": bridge.guild, "character": bridge.players[seat].character, "position": moved["position"]}
+    movement = {"guild": bridge.guild, "character": bridge.players[seat].character,
+                "position": moved["position"], "method": "coordinates" if use_coordinates else "client_speed"}
+    if not use_coordinates:
+        yards = moved.get("estimated_travel_yards")
+        if not _coordinates([0, 0, yards]) or yards <= 0:
+            raise RuntimeError("client movement did not produce usable speed samples")
+        offset += yards if direction == "forward" else -yards
+        if abs(offset) > 5:
+            raise RuntimeError("estimated directional drift exceeded the entrance pacing bound")
+        movement["estimated_directional_offset_yards"] = offset
+    return movement
 
 
 def _log_offset(path):
@@ -185,6 +209,9 @@ async def _run(manifest, config, output):
         before_entry = {guild: _log_offset(bridge.log) for guild, bridge in bridges.items()}
         entry = config["entry_position"]
         moves = Counter()
+        offsets = {}
+        methods = set()
+        peak_estimated_offset = 0
         with (output / "movements.jsonl").open("x", encoding="utf-8", buffering=1) as activity, \
              (output / "containers.jsonl").open("x", encoding="utf-8", buffering=1) as containers:
             def note_containers(state):
@@ -210,10 +237,17 @@ async def _run(manifest, config, output):
                             raise RuntimeError("ordinary login sessions or game containers restarted during the rehearsal")
                         next_status = now + 30
                     async with asyncio.TaskGroup() as pacing:
-                        pending = [pacing.create_task(_pace(bridge, seat, entry)) for bridge, seat in seats]
+                        pending = []
+                        for bridge, seat in seats:
+                            key = bridge.guild, bridge.players[seat].character
+                            pending.append(pacing.create_task(_pace(bridge, seat, entry, moves[key], offsets.get(key, 0))))
                     for task in pending:
                         movement = task.result()
-                        moves[movement["guild"], movement["character"]] += 1
+                        key = movement["guild"], movement["character"]
+                        moves[key] += 1
+                        methods.add(movement["method"])
+                        offsets[key] = movement.get("estimated_directional_offset_yards", 0)
+                        peak_estimated_offset = max(peak_estimated_offset, abs(offsets[key]))
                         activity.write(json.dumps({"unix_seconds": time.time(), **movement}) + "\n")
                     await asyncio.sleep(max(0, min(now + 5, deadline) - time.monotonic()))
                 elapsed = time.monotonic() - started
@@ -231,6 +265,8 @@ async def _run(manifest, config, output):
         raise RuntimeError("missing CPU, memory or disk headroom evidence from the game host")
     return {"status": "passed", "workload": "ordinary movement and observations inside two Mythic instances",
             "seconds": round(elapsed, 2), "seats": len(seats), "minimum_confirmed_moves": min(moves.values()),
+            "movement_methods": sorted(methods),
+            **({"peak_estimated_directional_offset_yards": peak_estimated_offset} if "client_speed" in methods else {}),
             "new_container_restarts": 0, "native_ticks": ticks,
             "host": {"samples": len(samples), "peak_cpu_pct": max(cpu), "peak_memory_used_mib": max(memory),
                      "disks": samples[-1]["disks"]}}

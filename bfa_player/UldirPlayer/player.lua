@@ -44,6 +44,7 @@ end
 
 local sid, head, tail, oldest, queue = "", 1, 0, 1, {}
 local screenReady, loading = false, false
+local movementStarts, travelYards = 0, 0
 local serverSecond, tickAtSecond, calibrated
 local function unixMS()
     local sec, tick = GetServerTime(), GetTime()
@@ -128,7 +129,9 @@ local function state()
         difficulty=inside and difficulty or GetRaidDifficultyID(),
         health=UnitHealth("player"), max_health=UnitHealthMax("player"), power=UnitPower("player"),
         alive=not UnitIsDeadOrGhost("player"), in_combat=UnitAffectingCombat("player") and true or false,
-        moving=GetUnitSpeed("player")>0, facing=GetPlayerFacing(), casting=UnitCastingInfo("player"),
+        moving=GetUnitSpeed("player")>0, movement_starts=movementStarts, travel_yards=travelYards,
+        facing=GetPlayerFacing(), casting=UnitCastingInfo("player"),
+        interact_binding=GetBindingAction("F8", true), click_to_move=C_CVar.GetCVarBool("autoInteract"),
         target=unit("target"), units=platesOK and visibleUnits or {}, targeting=SpellIsTargeting() and true or false,
         viewport={math.floor(UIParent:GetWidth()*UIParent:GetEffectiveScale()+0.5),
             math.floor(UIParent:GetHeight()*UIParent:GetEffectiveScale()+0.5)},
@@ -218,6 +221,7 @@ SlashCmdList.ULDIRPLAYER = function(line)
 end
 
 local events={PLAYER_LOGIN=true, PLAYER_ENTERING_WORLD=true, PLAYER_TARGET_CHANGED=true,
+    PLAYER_STARTED_MOVING=true,
     UI_SCALE_CHANGED=true, DISPLAY_SIZE_CHANGED=true, COMBAT_LOG_EVENT_UNFILTERED=true,
     LOADING_SCREEN_ENABLED=true, LOADING_SCREEN_DISABLED=true,
     CHAT_MSG_RAID=true, CHAT_MSG_RAID_LEADER=true, CHAT_MSG_PARTY=true,
@@ -234,6 +238,7 @@ panel:SetScript("OnEvent",function(_,e,...)
         add("_state",state())
     elseif e=="LOADING_SCREEN_ENABLED" then loading=true
     elseif e=="LOADING_SCREEN_DISABLED" then loading=false; layout()
+    elseif e=="PLAYER_STARTED_MOVING" then movementStarts=movementStarts+1
     elseif e=="UI_SCALE_CHANGED" or e=="DISPLAY_SIZE_CHANGED" then layout()
     elseif e=="COMBAT_LOG_EVENT_UNFILTERED" then
         local _,sub,_,src,sname,_,_,dst,dname,_,_,a,b,_,d=CombatLogGetCurrentEventInfo()
@@ -257,9 +262,10 @@ panel:SetScript("OnEvent",function(_,e,...)
     elseif e=="PLAYER_ENTERING_WORLD" then add("_state",state()) end
 end)
 local lastState,lastDraw,lastMove,previous=0,0,0,nil
-panel:SetScript("OnUpdate",function()
+panel:SetScript("OnUpdate",function(_, elapsed)
     unixMS() -- calibrate the server-second boundary even if the player is idle
     if loading then return end
+    travelYards=travelYards+GetUnitSpeed("player")*(elapsed or 0)
     local clock=GetTime()
     if clock-lastState>=0.30 then
         lastState=clock

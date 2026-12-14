@@ -225,8 +225,11 @@ class PlayerSDK:
             return {
                 "sent": True,
                 "observed_displacement": moved,
+                **self.movement(before=state, after=after),
                 "position": after.get("position"),
                 "map": after["map"],
+                "difficulty": after.get("difficulty"),
+                "alive": after.get("alive"),
             }
         if name in ("move.approach", "objects.use"):
             target = state.get("target")
@@ -272,10 +275,22 @@ class PlayerSDK:
         seen = self.request("state")[0]
         return {
             "sent": True,
-            "observed_movement": seen.get("moving", False),
+            **self.movement(before, seen),
             "entered_combat": seen["in_combat"] and not before["in_combat"],
             "target": seen.get("target"),
+            "interact_binding": seen.get("interact_binding"),
+            "click_to_move": seen.get("click_to_move"),
         }
+
+    @staticmethod
+    def movement(before, after):
+        starts_before = before.get("movement_starts", 0)
+        starts_after = after.get("movement_starts", starts_before)
+        distance_before = before.get("travel_yards")
+        distance_after = after.get("travel_yards")
+        distance = None if distance_before is None or distance_after is None else max(0, distance_after - distance_before)
+        return {"observed_movement": bool(after.get("moving") or starts_after > starts_before or distance),
+                "estimated_travel_yards": distance}
 
     def evaluate(self, code):
         if not isinstance(code, str) or not code.strip() or len(code.encode()) > 12_000:
